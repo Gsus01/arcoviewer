@@ -5,7 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import android.graphics.pdf.RenderParams
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import android.util.LruCache
@@ -57,7 +59,20 @@ class PdfDocumentController private constructor(
                     val bitmap = Bitmap.createBitmap(safeWidth, targetHeight, Bitmap.Config.ARGB_8888)
                     val canvas = Canvas(bitmap)
                     canvas.drawColor(Color.WHITE)
-                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                        var flags = RenderParams.FLAG_RENDER_TEXT_ANNOTATIONS or
+                            RenderParams.FLAG_RENDER_HIGHLIGHT_ANNOTATIONS
+                        if (Build.VERSION.SDK_INT >= 36) {
+                            flags = flags or RenderParams.FLAG_RENDER_STAMP_ANNOTATIONS or
+                                RenderParams.FLAG_RENDER_FREETEXT_ANNOTATIONS
+                        }
+                        val params = RenderParams.Builder(RenderParams.RENDER_MODE_FOR_DISPLAY)
+                            .setRenderFlags(flags)
+                            .build()
+                        page.render(bitmap, null, null, params)
+                    } else {
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    }
 
                     val crop = cropCache.getOrPut(pageIndex) {
                         MarginCropper.computeCropRect(bitmap)

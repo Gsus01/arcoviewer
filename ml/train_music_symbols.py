@@ -148,8 +148,39 @@ def rasterize_strokes(strokes, thickness=None, span=None, jitter_shift=2.5):
     return img.astype(np.float32) / 255.0
 
 
+def thin_bitmap_to_stylus_width(crop_f32):
+    """
+    Convert a thick MNIST/EMNIST bitmap into thin stylus-width ink (~2.0-3.6px in 64x64)
+    via iterative morphological skeletonization + controlled re-dilation so the CNN
+    never learns a 'thick blob = MNIST, thin line = music symbol' shortcut.
+    """
+    bin_img = (crop_f32 > 0.35).astype(np.uint8) * 255
+    # Fast Zhang-Suen-like morphological skeleton using OpenCV (zero extra deps)
+    skel = np.zeros_like(bin_img)
+    element = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    work = bin_img.copy()
+    for _ in range(12):
+        eroded = cv2.erode(work, element)
+        opened = cv2.dilate(eroded, element)
+        temp = cv2.subtract(work, opened)
+        skel = cv2.bitwise_or(skel, temp)
+        work = eroded
+        if cv2.countNonZero(work) == 0:
+            break
+
+    # Re-stroke skeleton to match Android StrokeRasterizer (2.0..3.6px anti-aliased)
+    k = random.choice([2, 3, 3])
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    stroked = cv2.dilate(skel, kernel, iterations=1).astype(np.float32) / 255.0
+    stroked = cv2.GaussianBlur(stroked, (3, 3), 0.55)
+    max_v = stroked.max()
+    if max_v > 0.05:
+        stroked = np.clip(stroked / max_v, 0.0, 1.0)
+    return stroked
+
+
 def normalize_bitmap_patch(gray_2d, target_span_range=(40.0, 50.0), rot_deg=9.0, shear_x=0.14):
-    """Normalize a white-on-black handwritten bitmap (e.g. MNIST/EMNIST) into our 64x64 format."""
+    """Normalize a white-on-black handwritten bitmap (e.g. MNIST/EMNIST) into our 64x64 stylus format."""
     ys, xs = np.where(gray_2d > 30)
     if len(xs) == 0:
         return np.zeros((IMG_SIZE, IMG_SIZE), dtype=np.float32)
@@ -157,17 +188,15 @@ def normalize_bitmap_patch(gray_2d, target_span_range=(40.0, 50.0), rot_deg=9.0,
     h, w = crop.shape
     span = random.uniform(*target_span_range)
     scale = span / max(w, h)
-    nw = max(2, int(round(w * scale)))
-    nh = max(2, int(round(h * scale)))
+    nw = max(4, int(round(w * scale)))
+    nh = max(4, int(round(h * scale)))
     resized = cv2.resize(crop, (nw, nh), interpolation=cv2.INTER_AREA)
 
-    # Random slight thickness adjustment (erode/dilate) so MNIST/EMNIST matches thin & medium stylus ink.
-    op = random.choice(["erode", "none", "none", "dilate"])
-    if op == "erode":
-        k = random.choice([2, 3])
-        resized = cv2.erode(resized, np.ones((k, k), np.uint8), iterations=1)
-    elif op == "dilate":
-        resized = cv2.dilate(resized, np.ones((2, 2), np.uint8), iterations=1)
+    # 80% of the time convert thick MNIST/EMNIST glyphs to exact thin stylus width!
+    if random.random() < 0.80:
+        resized = thin_bitmap_to_stylus_width(resized)
+    else:
+        resized = cv2.erode(resized, np.ones((2, 2), np.uint8), iterations=1)
 
     canvas = np.zeros((IMG_SIZE, IMG_SIZE), dtype=np.float32)
     ox = (IMG_SIZE - nw) // 2 + random.randint(-2, 2)
@@ -446,6 +475,58 @@ def gen_letter_z_strokes(ox=0.0):
     return [s]
 
 
+def gen_digit_procedural(d):
+    """Procedural thin-stylus strokes for digits 0..5 matching real tablet handwriting."""
+    if d == 0:
+        rx = random.uniform(0.32, 0.50)
+        ry = random.uniform(0.55, 0.72)
+        a0 = random.uniform(-0.4, 0.4)
+        st = [sample_arc(0.0, 0.0, rx, ry, a0, a0 + 2 * math.pi + random.uniform(-0.18, 0.22), 28)]
+    elif d == 1:
+        stem = sample_line((0.0, 0.0), (random.uniform(-0.08, 0.08), 1.25), 12)
+        style = random.random()
+        if style < 0.35:
+            st = [stem]
+        elif style < 0.75:
+            hook = sample_line((-random.uniform(0.22, 0.38), random.uniform(0.18, 0.36)), (0.0, 0.0), 8)
+            st = [hook + stem]
+        else:
+            hook = sample_line((-0.28, 0.25), (0.0, 0.0), 8)
+            base = sample_line((-0.26, 1.25), (0.28, 1.25), 8)
+            st = [hook + stem, base]
+    elif d == 2:
+        top = sample_quad((-0.38, 0.28), (0.02, -0.15), (0.38, 0.26), 12)
+        diag = sample_quad((0.38, 0.26), (0.28, 0.65), (-0.40, 1.20), 12)
+        base = sample_line((-0.40, 1.20), (0.44, 1.20 + random.uniform(-0.06, 0.06)), 10)
+        st = [top + diag + base]
+    elif d == 3:
+        top = sample_quad((-0.34, 0.12), (0.42, -0.05), (0.02, 0.56), 14)
+        bot = sample_quad((0.02, 0.56), (0.48, 0.90), (-0.36, 1.20), 14)
+        st = [top + bot]
+    elif d == 4:
+        style = random.random()
+        if style < 0.55:
+            # Open-top 2-stroke '4'
+            s1 = sample_line((-0.25, 0.0), (-0.42, 0.68), 10) + sample_line((-0.42, 0.68), (0.45, 0.66), 10)
+            s2 = sample_line((0.18, 0.0), (0.16, 1.22), 12)
+            st = [s1, s2]
+        else:
+            # Closed-triangle '4'
+            s1 = sample_line((0.18, 0.0), (-0.44, 0.72), 12) + sample_line((-0.44, 0.72), (0.46, 0.70), 10)
+            s2 = sample_line((0.18, 0.0), (0.16, 1.24), 12)
+            st = [s1, s2]
+    else:
+        # '5': 1-stroke or 2-stroke
+        top = sample_line((0.40, 0.02), (-0.32, 0.02), 8)
+        down = sample_line((-0.32, 0.02), (-0.36, 0.54), 8)
+        belly = sample_quad((-0.36, 0.54), (0.58, 0.58), (-0.36, 1.20), 16)
+        if random.random() < 0.55:
+            st = [top + down + belly]
+        else:
+            st = [down + belly, top]
+    return jitter_strokes(st, rot_deg=10.0, shear_x=0.16)
+
+
 def gen_dynamic_procedural(kind):
     if kind == "dyn_p":
         st = gen_letter_p_strokes(0.0)
@@ -624,13 +705,16 @@ def build_dataset(per_class=2600, other_count=9000):
             raw = v_pool[random.randrange(len(v_pool))]
             add(normalize_bitmap_patch(raw, rot_deg=12.0), "up_bow")
 
-    # 2. Fingerings 0..5 from real MNIST
+    # 2. Fingerings 0..5: 55% thinned real MNIST + 45% procedural thin-stylus strokes
     for d in range(6):
         pool = mnist[d]
         cls = f"finger_{d}"
-        for _ in range(per_class):
-            raw = pool[random.randrange(len(pool))]
-            add(normalize_bitmap_patch(raw, rot_deg=10.0), cls)
+        for i in range(per_class):
+            if i % 100 < 55:
+                raw = pool[random.randrange(len(pool))]
+                add(normalize_bitmap_patch(raw, rot_deg=10.0), cls)
+            else:
+                add(rasterize_strokes(gen_digit_procedural(d)), cls)
 
     # 3. Dynamics: mix EMNIST real letters + procedural cursive
     def sample_emnist(ch):
