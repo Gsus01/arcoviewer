@@ -1,7 +1,9 @@
 package com.arcoviewer.app.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.ChevronRight
@@ -37,10 +40,10 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Smartphone
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -68,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.arcoviewer.app.data.DriveItemEntity
+import com.arcoviewer.app.data.FavoriteFolderEntity
 import com.arcoviewer.app.data.LocalFolderEntity
 import com.arcoviewer.app.data.PinnedFolderEntity
 import com.arcoviewer.app.drive.OfflineStatus
@@ -79,28 +83,35 @@ import java.util.Locale
 
 sealed interface FolderCrumb {
     val name: String
+    val folderKey: String
 
     data class Drive(
         val folderId: String,
         val rootFolderId: String,
         override val name: String,
         val resourceKey: String? = null,
-    ) : FolderCrumb
+    ) : FolderCrumb {
+        override val folderKey: String get() = "drive_$folderId"
+    }
 
     data class Local(
         val treeUri: String,
         val documentId: String,
         override val name: String,
-    ) : FolderCrumb
+    ) : FolderCrumb {
+        override val folderKey: String get() = "local_${treeUri}|$documentId"
+    }
 }
 
 data class LibraryUiState(
     val isDriveConnected: Boolean = false,
+    val favoriteFolders: List<FavoriteFolderEntity> = emptyList(),
     val pinnedDriveFolders: List<PinnedFolderEntity> = emptyList(),
     val localFolders: List<LocalFolderEntity> = emptyList(),
     val folderStack: List<FolderCrumb> = emptyList(),
     val currentDriveItems: List<DriveItemEntity> = emptyList(),
     val currentLocalItems: List<LocalBrowserItem> = emptyList(),
+    val currentProgramEntries: List<ProgramScoreEntry> = emptyList(),
     val isLoading: Boolean = false,
     val syncProgress: SyncProgress? = null,
     val openingFileId: String? = null,
@@ -109,19 +120,20 @@ data class LibraryUiState(
 ) {
     val currentFolder: FolderCrumb? get() = folderStack.lastOrNull()
     val isAtRoot: Boolean get() = folderStack.isEmpty()
+    val favoriteKeys: Set<String> get() = favoriteFolders.mapTo(HashSet()) { it.key }
 }
 
 @Composable
 fun LibraryScreen(
     state: LibraryUiState,
-    activeScoreTitle: String?,
-    onResumeActiveScore: () -> Unit,
     onConnectDrive: () -> Unit,
     onPinDriveUrl: (String) -> Unit,
     onAddLocalFolder: () -> Unit,
     onOpenLocalPdf: () -> Unit,
-    onOpenSampleScore: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenFavoriteFolder: (FavoriteFolderEntity) -> Unit,
+    onSyncFavoriteFolder: (FavoriteFolderEntity) -> Unit,
+    onRemoveFavoriteFolder: (FavoriteFolderEntity) -> Unit,
     onOpenDriveFolder: (PinnedFolderEntity) -> Unit,
     onSyncDriveFolder: (PinnedFolderEntity) -> Unit,
     onRemoveDriveFolder: (PinnedFolderEntity) -> Unit,
@@ -132,10 +144,15 @@ fun LibraryScreen(
     onRefreshCurrentFolder: () -> Unit,
     onSyncCurrentFolder: () -> Unit,
     onOpenDriveItem: (DriveItemEntity) -> Unit,
+    onToggleDriveFolderFavorite: (DriveItemEntity) -> Unit,
     onOpenLocalItem: (LocalBrowserItem) -> Unit,
+    onToggleLocalFolderFavorite: (LocalBrowserItem) -> Unit,
+    onCommitCurrentFolderOrder: (List<String>) -> Unit,
+    onSelectProgramScoreFromLibrary: (ProgramScoreEntry) -> Unit,
     onDismissMessage: () -> Unit,
 ) {
     var addUrlDialogOpen by remember { mutableStateOf(false) }
+    var orderPopupOpen by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -160,9 +177,11 @@ fun LibraryScreen(
             FolderActionStrip(
                 breadcrumbs = state.folderStack,
                 showDriveActions = isDrive,
+                canReorderScores = state.currentProgramEntries.size > 1,
                 isBusy = state.isLoading || state.syncProgress != null,
                 onNavigateRoot = { onNavigateBreadcrumb(-1) },
                 onNavigateCrumb = onNavigateBreadcrumb,
+                onOpenOrderPopup = { orderPopupOpen = true },
                 onRefresh = onRefreshCurrentFolder,
                 onSyncOffline = onSyncCurrentFolder,
             )
@@ -188,18 +207,19 @@ fun LibraryScreen(
             )
         }
 
-        when (state.currentFolder) {
+        when (val folder = state.currentFolder) {
             null -> LibraryHomeContent(
-                activeScoreTitle = activeScoreTitle,
+                favorites = state.favoriteFolders,
                 driveFolders = state.pinnedDriveFolders,
                 localFolders = state.localFolders,
                 isDriveConnected = state.isDriveConnected,
                 isSyncing = state.syncProgress != null,
-                onResumeActiveScore = onResumeActiveScore,
                 onConnectDrive = onConnectDrive,
                 onAddDriveUrl = { addUrlDialogOpen = true },
                 onAddLocalFolder = onAddLocalFolder,
-                onOpenSampleScore = onOpenSampleScore,
+                onOpenFavoriteFolder = onOpenFavoriteFolder,
+                onSyncFavoriteFolder = onSyncFavoriteFolder,
+                onRemoveFavoriteFolder = onRemoveFavoriteFolder,
                 onOpenDriveFolder = onOpenDriveFolder,
                 onSyncDriveFolder = onSyncDriveFolder,
                 onRemoveDriveFolder = onRemoveDriveFolder,
@@ -209,13 +229,18 @@ fun LibraryScreen(
 
             is FolderCrumb.Drive -> DriveFolderItemsContent(
                 items = state.currentDriveItems,
+                favoriteKeys = state.favoriteKeys,
                 openingFileId = state.openingFileId,
                 onOpenItem = onOpenDriveItem,
+                onLongPressFolder = onToggleDriveFolderFavorite,
             )
 
             is FolderCrumb.Local -> LocalFolderItemsContent(
+                treeUri = folder.treeUri,
                 items = state.currentLocalItems,
+                favoriteKeys = state.favoriteKeys,
                 onOpenItem = onOpenLocalItem,
+                onLongPressFolder = onToggleLocalFolderFavorite,
             )
         }
     }
@@ -227,6 +252,20 @@ fun LibraryScreen(
                 onPinDriveUrl(url)
             },
             onDismiss = { addUrlDialogOpen = false },
+        )
+    }
+
+    if (orderPopupOpen && state.currentFolder != null && state.currentProgramEntries.isNotEmpty()) {
+        ProgramOrderPopup(
+            folderName = state.currentFolder!!.name,
+            entries = state.currentProgramEntries,
+            activeScoreId = null,
+            onSelectScore = { entry ->
+                orderPopupOpen = false
+                onSelectProgramScoreFromLibrary(entry)
+            },
+            onCommitOrder = onCommitCurrentFolderOrder,
+            onDismiss = { orderPopupOpen = false },
         )
     }
 }
@@ -352,9 +391,11 @@ private fun LibraryTopBar(
 private fun FolderActionStrip(
     breadcrumbs: List<FolderCrumb>,
     showDriveActions: Boolean,
+    canReorderScores: Boolean,
     isBusy: Boolean,
     onNavigateRoot: () -> Unit,
     onNavigateCrumb: (Int) -> Unit,
+    onOpenOrderPopup: () -> Unit,
     onRefresh: () -> Unit,
     onSyncOffline: () -> Unit,
 ) {
@@ -399,6 +440,31 @@ private fun FolderActionStrip(
                     )
                 }
             }
+            if (canReorderScores) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF27272A),
+                    modifier = Modifier.clickable(onClick = onOpenOrderPopup),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                            contentDescription = "Ordenar programa",
+                            tint = Color(0xFFE4E4E7),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Orden",
+                            color = Color(0xFFE4E4E7),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+            }
             if (showDriveActions) {
                 IconButton(onClick = onRefresh, enabled = !isBusy, modifier = Modifier.size(34.dp)) {
                     Icon(
@@ -436,27 +502,29 @@ private fun FolderActionStrip(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LibraryHomeContent(
-    activeScoreTitle: String?,
+    favorites: List<FavoriteFolderEntity>,
     driveFolders: List<PinnedFolderEntity>,
     localFolders: List<LocalFolderEntity>,
     isDriveConnected: Boolean,
     isSyncing: Boolean,
-    onResumeActiveScore: () -> Unit,
     onConnectDrive: () -> Unit,
     onAddDriveUrl: () -> Unit,
     onAddLocalFolder: () -> Unit,
-    onOpenSampleScore: () -> Unit,
+    onOpenFavoriteFolder: (FavoriteFolderEntity) -> Unit,
+    onSyncFavoriteFolder: (FavoriteFolderEntity) -> Unit,
+    onRemoveFavoriteFolder: (FavoriteFolderEntity) -> Unit,
     onOpenDriveFolder: (PinnedFolderEntity) -> Unit,
     onSyncDriveFolder: (PinnedFolderEntity) -> Unit,
     onRemoveDriveFolder: (PinnedFolderEntity) -> Unit,
     onOpenLocalFolder: (LocalFolderEntity) -> Unit,
     onRemoveLocalFolder: (LocalFolderEntity) -> Unit,
 ) {
-    val hasFolders = driveFolders.isNotEmpty() || localFolders.isNotEmpty()
+    val hasContent = favorites.isNotEmpty() || driveFolders.isNotEmpty() || localFolders.isNotEmpty()
 
-    if (!hasFolders) {
+    if (!hasContent) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -504,10 +572,6 @@ private fun LibraryHomeContent(
                     Text("Carpeta local")
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            TextButton(onClick = onOpenSampleScore) {
-                Text("Abrir partitura de prueba")
-            }
         }
         return
     }
@@ -517,36 +581,69 @@ private fun LibraryHomeContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (!activeScoreTitle.isNullOrBlank()) {
-            item(key = "resume_active") {
+        if (favorites.isNotEmpty()) {
+            item(key = "hdr_fav") {
+                SectionHeader("Carpetas favoritas")
+            }
+            items(favorites, key = { "fav_${it.key}" }) { fav ->
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = Color(0x22F59E0B),
+                    color = Color(0xFF232018),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = onResumeActiveScore),
+                        .combinedClickable(
+                            onClick = { onOpenFavoriteFolder(fav) },
+                            onLongClick = { onRemoveFavoriteFolder(fav) },
+                        ),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color(0xFFF59E0B))
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = null,
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier.size(26.dp),
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Continuar leyendo",
-                                color = Color(0xFFF59E0B),
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                            Text(
-                                text = activeScoreTitle,
+                                text = fav.name,
                                 color = Color(0xFFF4F4F5),
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val origin = if (fav.isDrive) "Drive" else "Local"
+                            val subtitle = if (fav.parentName.isNotBlank()) {
+                                "${fav.parentName} · $origin"
+                            } else {
+                                origin
+                            }
+                            Text(
+                                text = subtitle,
+                                color = Color(0xFFA1A1AA),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
-                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFFF59E0B))
+                        if (fav.isDrive) {
+                            IconButton(onClick = { onSyncFavoriteFolder(fav) }, enabled = !isSyncing) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudDownload,
+                                    contentDescription = "Sincronizar favorita offline",
+                                    tint = if (!isSyncing) Color(0xFFF59E0B) else Color(0xFF52525B),
+                                )
+                            }
+                        }
+                        IconButton(onClick = { onRemoveFavoriteFolder(fav) }) {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = "Quitar de favoritas",
+                                tint = Color(0x99F59E0B),
+                            )
+                        }
                     }
                 }
             }
@@ -674,11 +771,14 @@ private fun SectionHeader(text: String) {
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DriveFolderItemsContent(
     items: List<DriveItemEntity>,
+    favoriteKeys: Set<String>,
     openingFileId: String?,
     onOpenItem: (DriveItemEntity) -> Unit,
+    onLongPressFolder: (DriveItemEntity) -> Unit,
 ) {
     if (items.isEmpty()) {
         EmptyFolderMessage()
@@ -692,12 +792,25 @@ private fun DriveFolderItemsContent(
     ) {
         items(items, key = { it.fileId }) { item ->
             val isOpening = openingFileId == item.fileId
+            val isFav = item.isFolder && favoriteKeys.contains("drive_${item.fileId}")
+            val rowModifier = if (item.isFolder) {
+                Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        enabled = openingFileId == null,
+                        onClick = { onOpenItem(item) },
+                        onLongClick = { onLongPressFolder(item) },
+                    )
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = openingFileId == null) { onOpenItem(item) }
+            }
+
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = Color(0xFF1F1F24),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = openingFileId == null) { onOpenItem(item) },
+                modifier = rowModifier,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -743,6 +856,14 @@ private fun DriveFolderItemsContent(
                             color = Color(0xFFF59E0B),
                         )
                     } else if (item.isFolder) {
+                        if (isFav) {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = "Favorita",
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF71717A))
                     }
                 }
@@ -751,10 +872,14 @@ private fun DriveFolderItemsContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LocalFolderItemsContent(
+    treeUri: String,
     items: List<LocalBrowserItem>,
+    favoriteKeys: Set<String>,
     onOpenItem: (LocalBrowserItem) -> Unit,
+    onLongPressFolder: (LocalBrowserItem) -> Unit,
 ) {
     if (items.isEmpty()) {
         EmptyFolderMessage()
@@ -767,12 +892,24 @@ private fun LocalFolderItemsContent(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(items, key = { it.documentId }) { item ->
+            val isFav = item.isFolder && favoriteKeys.contains("local_${treeUri}|${item.documentId}")
+            val rowModifier = if (item.isFolder) {
+                Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        onClick = { onOpenItem(item) },
+                        onLongClick = { onLongPressFolder(item) },
+                    )
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenItem(item) }
+            }
+
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = Color(0xFF1F1F24),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenItem(item) },
+                modifier = rowModifier,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -802,6 +939,14 @@ private fun LocalFolderItemsContent(
                         }
                     }
                     if (item.isFolder) {
+                        if (isFav) {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = "Favorita",
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF71717A))
                     }
                 }

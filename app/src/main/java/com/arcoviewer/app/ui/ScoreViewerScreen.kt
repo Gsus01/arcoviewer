@@ -24,10 +24,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoFixNormal
 import androidx.compose.material.icons.filled.BorderColor
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -79,6 +82,9 @@ data class ScoreViewerUiState(
     val documentId: String = "",
     val title: String = "",
     val driveCanEdit: Boolean? = null,
+    val programFolderName: String? = null,
+    val programEntries: List<ProgramScoreEntry> = emptyList(),
+    val activeProgramEntryId: String? = null,
     val pageIndex: Int = 0,
     val pageCount: Int = 0,
     val pageDimensions: List<PageDimensions> = emptyList(),
@@ -108,9 +114,12 @@ fun ScoreViewerScreen(
     onViewCreated: (ScoreAnnotationView) -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenPdf: () -> Unit,
-    onOpenSampleScore: () -> Unit,
     onPreviousPage: () -> Unit,
     onNextPage: () -> Unit,
+    onPreviousScore: () -> Unit,
+    onNextScore: () -> Unit,
+    onSelectProgramScore: (ProgramScoreEntry) -> Unit,
+    onCommitProgramOrder: (List<String>) -> Unit,
     onVisiblePageChanged: (Int) -> Unit,
     onRequestPage: (Int) -> Unit,
     onToggleToolbar: () -> Unit,
@@ -126,6 +135,7 @@ fun ScoreViewerScreen(
     onClearCurrentPage: () -> Unit,
 ) {
     var activePopover by remember { mutableStateOf(ActivePopover.NONE) }
+    var programPopupOpen by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -135,8 +145,8 @@ fun ScoreViewerScreen(
         if (state.pageCount == 0) {
             EmptyScoreState(
                 errorMessage = state.errorMessage,
+                onOpenLibrary = onOpenLibrary,
                 onOpenPdf = onOpenPdf,
-                onOpenSampleScore = onOpenSampleScore,
             )
             return
         }
@@ -223,9 +233,17 @@ fun ScoreViewerScreen(
                 title = state.title,
                 driveCanEdit = state.driveCanEdit,
                 cropFitted = state.cropFitted,
+                programEntries = state.programEntries,
+                activeProgramEntryId = state.activeProgramEntryId,
                 onBackToLibrary = {
                     activePopover = ActivePopover.NONE
                     onOpenLibrary()
+                },
+                onPreviousScore = onPreviousScore,
+                onNextScore = onNextScore,
+                onOpenProgramPopup = {
+                    activePopover = ActivePopover.NONE
+                    programPopupOpen = true
                 },
                 onToggleAutoCrop = onToggleAutoCrop,
                 onOpenSettings = {
@@ -298,11 +316,21 @@ fun ScoreViewerScreen(
             SettingsDialog(
                 readingMode = state.readingMode,
                 onReadingModeChange = onReadingModeChange,
-                onOpenSampleScore = {
-                    onCloseSettings()
-                    onOpenSampleScore()
-                },
                 onDismiss = onCloseSettings,
+            )
+        }
+
+        if (programPopupOpen && state.programEntries.isNotEmpty()) {
+            ProgramOrderPopup(
+                folderName = state.programFolderName ?: "Programa",
+                entries = state.programEntries,
+                activeScoreId = state.activeProgramEntryId,
+                onSelectScore = { entry ->
+                    programPopupOpen = false
+                    onSelectProgramScore(entry)
+                },
+                onCommitOrder = onCommitProgramOrder,
+                onDismiss = { programPopupOpen = false },
             )
         }
     }
@@ -312,7 +340,6 @@ fun ScoreViewerScreen(
 fun SettingsDialog(
     readingMode: ReadingMode,
     onReadingModeChange: (ReadingMode) -> Unit,
-    onOpenSampleScore: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -337,15 +364,6 @@ fun SettingsDialog(
                     selected = readingMode == ReadingMode.SINGLE_PAGE,
                     onClick = { onReadingModeChange(ReadingMode.SINGLE_PAGE) },
                 )
-                Spacer(Modifier.height(4.dp))
-                OutlinedButton(
-                    onClick = onOpenSampleScore,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Abrir partitura de prueba")
-                }
             }
         },
         confirmButton = {
@@ -432,8 +450,8 @@ private fun CollapsedToolPill(
 @Composable
 private fun EmptyScoreState(
     errorMessage: String?,
+    onOpenLibrary: () -> Unit,
     onOpenPdf: () -> Unit,
-    onOpenSampleScore: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -457,7 +475,7 @@ private fun EmptyScoreState(
         )
         Spacer(Modifier.size(8.dp))
         Text(
-            text = "Abre un PDF de partitura o prueba directamente con la partitura de ensayo.",
+            text = "Selecciona una partitura desde tu biblioteca o abre un archivo PDF.",
             style = MaterialTheme.typography.bodyMedium,
             color = Color(0xFFA1A1AA),
         )
@@ -471,15 +489,13 @@ private fun EmptyScoreState(
         }
         Spacer(Modifier.size(24.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = onOpenPdf) {
+            Button(onClick = onOpenLibrary) {
+                Text("Ir a Biblioteca")
+            }
+            OutlinedButton(onClick = onOpenPdf) {
                 Icon(Icons.Default.FolderOpen, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Abrir PDF")
-            }
-            OutlinedButton(onClick = onOpenSampleScore) {
-                Icon(Icons.Default.LibraryMusic, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Partitura de prueba")
             }
         }
     }
@@ -490,10 +506,20 @@ private fun TopScoreBar(
     title: String,
     driveCanEdit: Boolean?,
     cropFitted: Boolean,
+    programEntries: List<ProgramScoreEntry>,
+    activeProgramEntryId: String?,
     onBackToLibrary: () -> Unit,
+    onPreviousScore: () -> Unit,
+    onNextScore: () -> Unit,
+    onOpenProgramPopup: () -> Unit,
     onToggleAutoCrop: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    val activeIdx = remember(programEntries, activeProgramEntryId) {
+        programEntries.indexOfFirst { it.id == activeProgramEntryId }
+    }
+    val hasProgram = programEntries.size > 1 && activeIdx >= 0
+
     Surface(
         color = Color(0xDD18181B),
         modifier = Modifier.fillMaxWidth(),
@@ -503,7 +529,7 @@ private fun TopScoreBar(
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             IconButton(onClick = onBackToLibrary, modifier = Modifier.size(36.dp)) {
                 Icon(
@@ -512,7 +538,11 @@ private fun TopScoreBar(
                     tint = Color(0xFFF4F4F5),
                 )
             }
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(enabled = programEntries.isNotEmpty(), onClick = onOpenProgramPopup),
+            ) {
                 Text(
                     text = title,
                     color = Color(0xFFF4F4F5),
@@ -526,6 +556,58 @@ private fun TopScoreBar(
                         color = if (driveCanEdit) Color(0xFF93C5FD) else Color(0xFFA1A1AA),
                         style = MaterialTheme.typography.labelSmall,
                     )
+                }
+            }
+            if (hasProgram) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0x333F3F46),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onPreviousScore,
+                            enabled = activeIdx > 0,
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronLeft,
+                                contentDescription = "Obra anterior",
+                                tint = if (activeIdx > 0) Color(0xFFF4F4F5) else Color(0xFF52525B),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clickable(onClick = onOpenProgramPopup)
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                contentDescription = "Programa",
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "${activeIdx + 1}/${programEntries.size}",
+                                color = Color(0xFFF4F4F5),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                        IconButton(
+                            onClick = onNextScore,
+                            enabled = activeIdx < programEntries.lastIndex,
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = "Obra siguiente",
+                                tint = if (activeIdx < programEntries.lastIndex) Color(0xFFF4F4F5) else Color(0xFF52525B),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
             }
             Surface(

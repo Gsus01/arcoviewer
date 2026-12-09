@@ -8,8 +8,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [PinnedFolderEntity::class, DriveItemEntity::class, LocalFolderEntity::class],
-    version = 2,
+    entities = [
+        PinnedFolderEntity::class,
+        DriveItemEntity::class,
+        LocalFolderEntity::class,
+        FavoriteFolderEntity::class,
+        FolderScoreOrderEntity::class,
+    ],
+    version = 3,
     exportSchema = false,
 )
 abstract class ArcoDatabase : RoomDatabase() {
@@ -28,6 +34,29 @@ abstract class ArcoDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `favorite_folders` (" +
+                        "`key` TEXT NOT NULL, " +
+                        "`isDrive` INTEGER NOT NULL, " +
+                        "`folderId` TEXT NOT NULL, " +
+                        "`rootId` TEXT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`parentName` TEXT NOT NULL, " +
+                        "`resourceKey` TEXT, " +
+                        "`addedAtMs` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`key`))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `folder_score_order` (" +
+                        "`folderKey` TEXT NOT NULL, " +
+                        "`orderedIdsJson` TEXT NOT NULL, " +
+                        "PRIMARY KEY(`folderKey`))",
+                )
+            }
+        }
+
         @Volatile
         private var instance: ArcoDatabase? = null
 
@@ -38,7 +67,7 @@ abstract class ArcoDatabase : RoomDatabase() {
                     ArcoDatabase::class.java,
                     "arcoviewer.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

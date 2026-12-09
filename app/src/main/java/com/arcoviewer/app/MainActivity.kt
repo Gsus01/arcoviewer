@@ -25,6 +25,8 @@ import androidx.lifecycle.lifecycleScope
 import com.arcoviewer.app.data.ArcoDatabase
 import com.arcoviewer.app.data.DriveDao
 import com.arcoviewer.app.data.DriveItemEntity
+import com.arcoviewer.app.data.FavoriteFolderEntity
+import com.arcoviewer.app.data.FolderScoreOrderEntity
 import com.arcoviewer.app.data.LocalFolderEntity
 import com.arcoviewer.app.data.PinnedFolderEntity
 import com.arcoviewer.app.drive.DriveApiException
@@ -37,20 +39,23 @@ import com.arcoviewer.app.ink.DocumentUndoHistory
 import com.arcoviewer.app.ink.ScoreAnnotationView
 import com.arcoviewer.app.pdf.PdfDocumentController
 import com.arcoviewer.app.pdf.ReadingMode
-import com.arcoviewer.app.pdf.SampleScoreGenerator
 import com.arcoviewer.app.storage.LocalBrowserItem
 import com.arcoviewer.app.storage.LocalFolderBrowser
+import com.arcoviewer.app.storage.ScoreOrderManager
 import com.arcoviewer.app.storage.StrokeStore
 import com.arcoviewer.app.ui.FolderCrumb
 import com.arcoviewer.app.ui.LibraryScreen
 import com.arcoviewer.app.ui.LibraryUiState
+import com.arcoviewer.app.ui.ProgramScoreEntry
 import com.arcoviewer.app.ui.ScoreViewerScreen
 import com.arcoviewer.app.ui.ScoreViewerUiState
 import com.arcoviewer.app.ui.SettingsDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.IOException
 
@@ -58,6 +63,14 @@ private enum class AppScreen {
     LIBRARY,
     VIEWER,
 }
+
+private data class ActiveFolderProgram(
+    val folderKey: String,
+    val folderName: String,
+    val driveItemsById: Map<String, DriveItemEntity> = emptyMap(),
+    val localItemsById: Map<String, LocalBrowserItem> = emptyMap(),
+    val entries: List<ProgramScoreEntry> = emptyList(),
+)
 
 class MainActivity : ComponentActivity() {
 
@@ -76,6 +89,7 @@ class MainActivity : ComponentActivity() {
     private var lastStylusButtonTimeMs = 0L
     private var lastStylusButtonId = -1
     private var pendingDriveAction: (suspend (String) -> Unit)? = null
+    private var activeProgram: ActiveFolderProgram? = null
 
     private var activeScreen by mutableStateOf(AppScreen.LIBRARY)
     private var uiState by mutableStateOf(ScoreViewerUiState())
@@ -89,7 +103,8 @@ class MainActivity : ComponentActivity() {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: SecurityException) {
             }
-            openPdfUri(uri)
+            activeProgram = null
+            openPdfUri(uri, programEntryId = null)
         }
     }
 
@@ -174,6 +189,12 @@ class MainActivity : ComponentActivity() {
         )
 
         lifecycleScope.launch {
+            driveDao.observeFavoriteFolders().collect { favs ->
+                libraryState = libraryState.copy(favoriteFolders = favs)
+            }
+        }
+
+        lifecycleScope.launch {
             driveRepository.observePinnedFolders().collect { folders ->
                 libraryState = libraryState.copy(pinnedDriveFolders = folders)
             }
@@ -197,8 +218,6 @@ class MainActivity : ComponentActivity() {
                     AppScreen.LIBRARY -> {
                         LibraryScreen(
                             state = libraryState,
-                            activeScoreTitle = uiState.title.takeIf { uiState.pageCount > 0 },
-                            onResumeActiveScore = { activeScreen = AppScreen.VIEWER },
                             onConnectDrive = {
                                 runWithDriveAuth(forceRefresh = true) {
                                     libraryState = libraryState.copy(
@@ -211,11 +230,14 @@ class MainActivity : ComponentActivity() {
                             onPinDriveUrl = { rawUrl -> pinDriveUrl(rawUrl) },
                             onAddLocalFolder = { openLocalFolderLauncher.launch(null) },
                             onOpenLocalPdf = { openPdfLauncher.launch(arrayOf("application/pdf")) },
-                            onOpenSampleScore = {
-                                openSampleScore()
-                                activeScreen = AppScreen.VIEWER
-                            },
                             onOpenSettings = { uiState = uiState.copy(settingsOpen = true) },
+                            onOpenFavoriteFolder = { fav -> openFavoriteFolder(fav) },
+                            onSyncFavoriteFolder = { fav ->
+                                if (fav.isDrive) {
+                                    syncFolderTree(fav.folderId, fav.rootId, fav.resourceKey)
+                                }
+                            },
+                            onRemoveFavoriteFolder = { fav -> removeFavoriteFolder(fav) },
                             onOpenDriveFolder = { folder -> openPinnedDriveFolder(folder) },
                             onSyncDriveFolder = { folder ->
                                 syncFolderTree(folder.folderId, folder.folderId, folder.resourceKey)
@@ -232,7 +254,15 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onOpenDriveItem = { item -> handleOpenDriveItem(item) },
+                            onToggleDriveFolderFavorite = { item -> toggleDriveFolderFavorite(item) },
                             onOpenLocalItem = { item -> handleOpenLocalItem(item) },
+                            onToggleLocalFolderFavorite = { item -> toggleLocalFolderFavorite(item) },
+                            onCommitCurrentFolderOrder = { orderedIds ->
+                                libraryState.currentFolder?.let { crumb ->
+                                    saveFolderOrder(crumb.folderKey, orderedIds)
+                                }
+                            },
+                            onSelectProgramScoreFromLibrary = { entry -> openProgramEntryFromCurrentFolder(entry) },
                             onDismissMessage = { libraryState = libraryState.copy(statusMessage = null) },
                         )
 
@@ -240,11 +270,6 @@ class MainActivity : ComponentActivity() {
                             SettingsDialog(
                                 readingMode = uiState.readingMode,
                                 onReadingModeChange = { mode -> changeReadingMode(mode) },
-                                onOpenSampleScore = {
-                                    uiState = uiState.copy(settingsOpen = false)
-                                    openSampleScore()
-                                    activeScreen = AppScreen.VIEWER
-                                },
                                 onDismiss = { uiState = uiState.copy(settingsOpen = false) },
                             )
                         }
@@ -255,9 +280,14 @@ class MainActivity : ComponentActivity() {
                         onViewCreated = { annotationViewRef = it },
                         onOpenLibrary = { activeScreen = AppScreen.LIBRARY },
                         onOpenPdf = { openPdfLauncher.launch(arrayOf("application/pdf")) },
-                        onOpenSampleScore = { openSampleScore() },
                         onPreviousPage = { goToPage(uiState.pageIndex - 1) },
                         onNextPage = { goToPage(uiState.pageIndex + 1) },
+                        onPreviousScore = { stepProgramScore(-1) },
+                        onNextScore = { stepProgramScore(+1) },
+                        onSelectProgramScore = { entry -> openFromActiveProgram(entry) },
+                        onCommitProgramOrder = { orderedIds ->
+                            activeProgram?.let { prog -> saveFolderOrder(prog.folderKey, orderedIds) }
+                        },
                         onVisiblePageChanged = { visibleIdx ->
                             if (uiState.pageIndex != visibleIdx) {
                                 uiState = uiState.copy(pageIndex = visibleIdx)
@@ -296,19 +326,8 @@ class MainActivity : ComponentActivity() {
 
         val incomingUri = intent?.data
         if (incomingUri != null && intent.action == Intent.ACTION_VIEW) {
-            openPdfUri(incomingUri)
-        } else {
-            // Preload last Drive PDF in background so the "Continuar leyendo" card is ready immediately.
-            val lastDriveFileId = getPreferences(MODE_PRIVATE).getString(PREF_LAST_DRIVE_FILE_ID, null)
-            if (lastDriveFileId != null) {
-                lifecycleScope.launch {
-                    val item = driveRepository.getItem(lastDriveFileId)
-                    val file = item?.localPath?.let { File(it) }
-                    if (item != null && file != null && file.exists() && file.length() > 0L) {
-                        preloadDriveFile(item, file)
-                    }
-                }
-            }
+            activeProgram = null
+            openPdfUri(incomingUri, programEntryId = null)
         }
     }
 
@@ -326,6 +345,141 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // ---- Favorites & per-folder concert program order ----
+
+    private fun openFavoriteFolder(fav: FavoriteFolderEntity) {
+        if (fav.isDrive) {
+            val crumb = FolderCrumb.Drive(
+                folderId = fav.folderId,
+                rootFolderId = fav.rootId,
+                name = fav.name,
+                resourceKey = fav.resourceKey,
+            )
+            setFolderStack(listOf(crumb))
+            trySilentRefresh(crumb)
+        } else {
+            val crumb = FolderCrumb.Local(
+                treeUri = fav.rootId,
+                documentId = fav.folderId,
+                name = fav.name,
+            )
+            setFolderStack(listOf(crumb))
+        }
+    }
+
+    private fun toggleDriveFolderFavorite(item: DriveItemEntity) {
+        if (!item.isFolder) return
+        val key = "drive_${item.fileId}"
+        val parentName = libraryState.folderStack.firstOrNull()?.name.orEmpty()
+        lifecycleScope.launch {
+            if (libraryState.favoriteKeys.contains(key)) {
+                driveDao.deleteFavoriteFolder(key)
+                showLibraryInfo("\"${item.name}\" quitada de favoritas.")
+            } else {
+                driveDao.upsertFavoriteFolder(
+                    FavoriteFolderEntity(
+                        key = key,
+                        isDrive = true,
+                        folderId = item.fileId,
+                        rootId = item.rootFolderId,
+                        name = item.name,
+                        parentName = parentName,
+                        addedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+                showLibraryInfo("\"${item.name}\" añadida a carpetas favoritas.")
+            }
+        }
+    }
+
+    private fun toggleLocalFolderFavorite(item: LocalBrowserItem) {
+        val current = libraryState.currentFolder as? FolderCrumb.Local ?: return
+        if (!item.isFolder) return
+        val key = "local_${current.treeUri}|${item.documentId}"
+        val parentName = libraryState.folderStack.firstOrNull()?.name.orEmpty()
+        lifecycleScope.launch {
+            if (libraryState.favoriteKeys.contains(key)) {
+                driveDao.deleteFavoriteFolder(key)
+                showLibraryInfo("\"${item.name}\" quitada de favoritas.")
+            } else {
+                driveDao.upsertFavoriteFolder(
+                    FavoriteFolderEntity(
+                        key = key,
+                        isDrive = false,
+                        folderId = item.documentId,
+                        rootId = current.treeUri,
+                        name = item.name,
+                        parentName = parentName,
+                        addedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+                showLibraryInfo("\"${item.name}\" añadida a carpetas favoritas.")
+            }
+        }
+    }
+
+    private fun removeFavoriteFolder(fav: FavoriteFolderEntity) {
+        lifecycleScope.launch {
+            driveDao.deleteFavoriteFolder(fav.key)
+            showLibraryInfo("\"${fav.name}\" quitada de favoritas.")
+        }
+    }
+
+    private fun saveFolderOrder(folderKey: String, orderedIds: List<String>) {
+        val jsonStr = Json.encodeToString(orderedIds)
+        lifecycleScope.launch {
+            driveDao.upsertFolderScoreOrder(FolderScoreOrderEntity(folderKey, jsonStr))
+        }
+
+        // Apply immediately to active viewer program so prev/next & popup update without lag.
+        activeProgram?.takeIf { it.folderKey == folderKey }?.let { prog ->
+            val reordered = ScoreOrderManager.applyOrder(
+                items = prog.entries,
+                savedOrderIds = orderedIds,
+                idOf = { it.id },
+                fallbackNameOf = { it.title },
+            )
+            activeProgram = prog.copy(entries = reordered)
+            uiState = uiState.copy(programEntries = reordered)
+        }
+    }
+
+    private fun decodeOrderIds(entity: FolderScoreOrderEntity?): List<String> {
+        if (entity == null) return emptyList()
+        return runCatching { Json.decodeFromString<List<String>>(entity.orderedIdsJson) }.getOrDefault(emptyList())
+    }
+
+    private fun stepProgramScore(delta: Int) {
+        val prog = activeProgram ?: return
+        val currentIdx = prog.entries.indexOfFirst { it.id == uiState.activeProgramEntryId }
+        if (currentIdx < 0) return
+        val target = prog.entries.getOrNull(currentIdx + delta) ?: return
+        openFromActiveProgram(target)
+    }
+
+    private fun openProgramEntryFromCurrentFolder(entry: ProgramScoreEntry) {
+        when (libraryState.currentFolder) {
+            is FolderCrumb.Drive -> {
+                libraryState.currentDriveItems.firstOrNull { it.fileId == entry.id }?.let { handleOpenDriveItem(it) }
+            }
+            is FolderCrumb.Local -> {
+                libraryState.currentLocalItems.firstOrNull { it.documentId == entry.id }?.let { handleOpenLocalItem(it) }
+            }
+            null -> Unit
+        }
+    }
+
+    private fun openFromActiveProgram(entry: ProgramScoreEntry) {
+        val prog = activeProgram ?: return
+        prog.driveItemsById[entry.id]?.let { driveItem ->
+            openDrivePdf(driveItem, preserveActiveProgram = true)
+            return
+        }
+        prog.localItemsById[entry.id]?.let { localItem ->
+            openPdfUri(localItem.uri, programEntryId = localItem.documentId)
+        }
+    }
+
     // ---- Local folder browser ----
 
     private fun addLocalFolder(treeUri: Uri) {
@@ -337,10 +491,7 @@ class MainActivity : ComponentActivity() {
                 addedAtMs = System.currentTimeMillis(),
             )
             driveDao.upsertLocalFolder(entity)
-            libraryState = libraryState.copy(
-                statusMessage = "Carpeta local \"$name\" añadida.",
-                isErrorStatus = false,
-            )
+            showLibraryInfo("Carpeta local \"$name\" añadida.")
             openLocalFolder(entity)
         }
     }
@@ -366,17 +517,22 @@ class MainActivity : ComponentActivity() {
             )
             setFolderStack(libraryState.folderStack + crumb)
         } else {
-            openPdfUri(item.uri)
+            val pdfs = libraryState.currentLocalItems.filterNot { it.isFolder }
+            activeProgram = ActiveFolderProgram(
+                folderKey = current.folderKey,
+                folderName = current.name,
+                localItemsById = pdfs.associateBy { it.documentId },
+                entries = libraryState.currentProgramEntries,
+            )
+            openPdfUri(item.uri, programEntryId = item.documentId)
         }
     }
 
     private fun removeLocalFolder(folder: LocalFolderEntity) {
         lifecycleScope.launch {
+            driveDao.deleteLocalFavoritesByRoot(folder.treeUri)
             driveDao.deleteLocalFolder(folder.treeUri)
-            libraryState = libraryState.copy(
-                statusMessage = "Carpeta \"${folder.name}\" quitada de la biblioteca.",
-                isErrorStatus = false,
-            )
+            showLibraryInfo("Carpeta \"${folder.name}\" quitada de la biblioteca.")
         }
     }
 
@@ -431,16 +587,14 @@ class MainActivity : ComponentActivity() {
             try {
                 when (val result = driveRepository.pinFromUrl(token, rawUrl)) {
                     is PinLinkResult.PinnedFolder -> {
-                        libraryState = libraryState.copy(
-                            isLoading = false,
-                            statusMessage = "Carpeta \"${result.folder.name}\" añadida.",
-                            isErrorStatus = false,
-                        )
+                        libraryState = libraryState.copy(isLoading = false)
+                        showLibraryInfo("Carpeta \"${result.folder.name}\" añadida.")
                         openPinnedDriveFolder(result.folder)
                     }
                     is PinLinkResult.DirectPdf -> {
                         libraryState = libraryState.copy(isLoading = false)
-                        openDriveFileInViewer(result.item, result.localFile)
+                        activeProgram = null
+                        openDriveFileInViewer(result.item, result.localFile, programEntryId = null)
                     }
                 }
             } finally {
@@ -487,27 +641,81 @@ class MainActivity : ComponentActivity() {
             folderStack = stack,
             currentDriveItems = emptyList(),
             currentLocalItems = emptyList(),
+            currentProgramEntries = emptyList(),
         )
         val target = stack.lastOrNull() ?: return
         folderItemsJob = lifecycleScope.launch {
             when (target) {
                 is FolderCrumb.Drive -> {
-                    driveRepository.observeFolderItems(target.folderId).collect { items ->
-                        libraryState = libraryState.copy(currentDriveItems = items)
+                    combine(
+                        driveRepository.observeFolderItems(target.folderId),
+                        driveDao.observeFolderScoreOrder(target.folderKey),
+                    ) { items, orderEntity ->
+                        val savedIds = decodeOrderIds(orderEntity)
+                        val folders = items.filter { it.isFolder }.sortedBy { it.name.lowercase() }
+                        val orderedPdfs = ScoreOrderManager.applyOrder(
+                            items = items.filter { it.isPdf },
+                            savedOrderIds = savedIds,
+                            idOf = { it.fileId },
+                            fallbackNameOf = { it.name },
+                        )
+                        val programEntries = orderedPdfs.map {
+                            ProgramScoreEntry(it.fileId, cleanPdfTitle(it.name))
+                        }
+                        Triple(folders + orderedPdfs, orderedPdfs, programEntries)
+                    }.collect { (combinedItems, orderedPdfs, programEntries) ->
+                        libraryState = libraryState.copy(
+                            currentDriveItems = combinedItems,
+                            currentProgramEntries = programEntries,
+                        )
+                        activeProgram?.takeIf { it.folderKey == target.folderKey }?.let { prog ->
+                            activeProgram = prog.copy(
+                                driveItemsById = orderedPdfs.associateBy { it.fileId },
+                                entries = programEntries,
+                            )
+                            uiState = uiState.copy(programEntries = programEntries)
+                        }
                     }
                 }
+
                 is FolderCrumb.Local -> {
                     libraryState = libraryState.copy(isLoading = true)
-                    runCatching {
+                    val loaded = runCatching {
                         LocalFolderBrowser.listChildren(
                             this@MainActivity,
                             Uri.parse(target.treeUri),
                             target.documentId,
                         )
-                    }.onSuccess { items ->
-                        libraryState = libraryState.copy(currentLocalItems = items, isLoading = false)
-                    }.onFailure { err ->
+                    }
+                    loaded.onFailure { err ->
                         setLibraryError(err.message ?: "No se pudo leer la carpeta local.")
+                        return@launch
+                    }
+                    val rawItems = loaded.getOrDefault(emptyList())
+                    libraryState = libraryState.copy(isLoading = false)
+                    driveDao.observeFolderScoreOrder(target.folderKey).collect { orderEntity ->
+                        val savedIds = decodeOrderIds(orderEntity)
+                        val folders = rawItems.filter { it.isFolder }.sortedBy { it.name.lowercase() }
+                        val orderedPdfs = ScoreOrderManager.applyOrder(
+                            items = rawItems.filterNot { it.isFolder },
+                            savedOrderIds = savedIds,
+                            idOf = { it.documentId },
+                            fallbackNameOf = { it.name },
+                        )
+                        val programEntries = orderedPdfs.map {
+                            ProgramScoreEntry(it.documentId, cleanPdfTitle(it.name))
+                        }
+                        libraryState = libraryState.copy(
+                            currentLocalItems = folders + orderedPdfs,
+                            currentProgramEntries = programEntries,
+                        )
+                        activeProgram?.takeIf { it.folderKey == target.folderKey }?.let { prog ->
+                            activeProgram = prog.copy(
+                                localItemsById = orderedPdfs.associateBy { it.documentId },
+                                entries = programEntries,
+                            )
+                            uiState = uiState.copy(programEntries = programEntries)
+                        }
                     }
                 }
             }
@@ -522,10 +730,7 @@ class MainActivity : ComponentActivity() {
                 try {
                     driveRepository.refreshFolder(outcome.accessToken, crumb.folderId, crumb.rootFolderId, crumb.resourceKey)
                 } catch (_: IOException) {
-                    libraryState = libraryState.copy(
-                        statusMessage = "Modo sin conexión: mostrando caché local.",
-                        isErrorStatus = false,
-                    )
+                    showLibraryInfo("Modo sin conexión: mostrando caché local.")
                 } catch (err: DriveApiException) {
                     setLibraryError(err.message)
                 } finally {
@@ -564,11 +769,8 @@ class MainActivity : ComponentActivity() {
                 } else {
                     "Sincronización completada ($downloaded partituras descargadas)."
                 }
-                libraryState = libraryState.copy(
-                    syncProgress = null,
-                    statusMessage = summary,
-                    isErrorStatus = false,
-                )
+                libraryState = libraryState.copy(syncProgress = null)
+                showLibraryInfo(summary)
             } finally {
                 libraryState = libraryState.copy(syncProgress = null)
             }
@@ -587,10 +789,25 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        val current = libraryState.currentFolder as? FolderCrumb.Drive
+        if (current != null) {
+            val pdfs = libraryState.currentDriveItems.filter { it.isPdf }
+            activeProgram = ActiveFolderProgram(
+                folderKey = current.folderKey,
+                folderName = current.name,
+                driveItemsById = pdfs.associateBy { it.fileId },
+                entries = libraryState.currentProgramEntries,
+            )
+        }
+        openDrivePdf(item, preserveActiveProgram = true)
+    }
+
+    private fun openDrivePdf(item: DriveItemEntity, preserveActiveProgram: Boolean) {
+        val programEntryId = if (preserveActiveProgram) item.fileId else null
         val cachedFile = item.localPath?.let { File(it) }
         val hasLocal = cachedFile != null && cachedFile.exists() && cachedFile.length() > 0L
         if (hasLocal && item.offlineStatus() == OfflineStatus.UP_TO_DATE) {
-            openDriveFileInViewer(item, cachedFile)
+            openDriveFileInViewer(item, cachedFile, programEntryId)
             return
         }
 
@@ -606,7 +823,7 @@ class MainActivity : ComponentActivity() {
                             libraryState = libraryState.copy(openingFileId = null)
                             pendingDriveAction = { t ->
                                 val file = driveRepository.ensureFileDownloaded(t, item)
-                                openDriveFileInViewer(item, file)
+                                openDriveFileInViewer(item, file, programEntryId)
                             }
                             driveConsentLauncher.launch(IntentSenderRequest.Builder(auth.intentSender).build())
                             return@launch
@@ -619,7 +836,7 @@ class MainActivity : ComponentActivity() {
                 } catch (io: IOException) {
                     if (hasLocal) cachedFile else throw io
                 }
-                openDriveFileInViewer(item, localFile)
+                openDriveFileInViewer(item, localFile, programEntryId)
             } catch (err: Exception) {
                 setLibraryError(err.message ?: "No se pudo abrir la partitura.")
             } finally {
@@ -628,20 +845,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openDriveFileInViewer(item: DriveItemEntity, file: File) {
+    private fun openDriveFileInViewer(item: DriveItemEntity, file: File, programEntryId: String?) {
         lifecycleScope.launch {
             val opened = withContext(Dispatchers.IO) {
                 runCatching {
                     PdfDocumentController.openFile(
                         file = file,
-                        title = item.name.removeSuffix(".pdf").removeSuffix(".PDF"),
+                        title = cleanPdfTitle(item.name),
                         documentId = "drive_${item.fileId}",
                     )
                 }
             }
             opened.onSuccess { doc ->
-                getPreferences(MODE_PRIVATE).edit().putString(PREF_LAST_DRIVE_FILE_ID, item.fileId).apply()
-                attachDocument(doc, driveCanEdit = item.canEdit)
+                attachDocument(doc, driveCanEdit = item.canEdit, programEntryId = programEntryId)
                 activeScreen = AppScreen.VIEWER
             }.onFailure { err ->
                 setLibraryError(err.message ?: "No se pudo renderizar el PDF descargado.")
@@ -649,29 +865,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun preloadDriveFile(item: DriveItemEntity, file: File) {
+    private fun unpinDriveFolder(folder: PinnedFolderEntity) {
         lifecycleScope.launch {
-            val opened = withContext(Dispatchers.IO) {
-                runCatching {
-                    PdfDocumentController.openFile(
-                        file = file,
-                        title = item.name.removeSuffix(".pdf").removeSuffix(".PDF"),
-                        documentId = "drive_${item.fileId}",
-                    )
-                }
-            }
-            opened.onSuccess { doc -> attachDocument(doc, driveCanEdit = item.canEdit) }
+            driveDao.deleteDriveFavoritesByRoot(folder.folderId)
+            driveRepository.unpinFolder(folder.folderId)
+            showLibraryInfo("Carpeta \"${folder.name}\" quitada de la biblioteca.")
         }
     }
 
-    private fun unpinDriveFolder(folder: PinnedFolderEntity) {
-        lifecycleScope.launch {
-            driveRepository.unpinFolder(folder.folderId)
-            libraryState = libraryState.copy(
-                statusMessage = "Carpeta \"${folder.name}\" quitada de la biblioteca.",
-                isErrorStatus = false,
-            )
-        }
+    private fun showLibraryInfo(message: String) {
+        libraryState = libraryState.copy(
+            statusMessage = message,
+            isErrorStatus = false,
+        )
     }
 
     private fun setLibraryError(message: String) {
@@ -762,26 +968,13 @@ class MainActivity : ComponentActivity() {
         insetsController.hide(WindowInsetsCompat.Type.systemBars())
     }
 
-    private fun openSampleScore() {
-        lifecycleScope.launch {
-            val file = withContext(Dispatchers.IO) { SampleScoreGenerator.ensureSampleScore(this@MainActivity) }
-            runCatching {
-                PdfDocumentController.openFile(file, "Partitura de prueba")
-            }.onSuccess { opened ->
-                attachDocument(opened, driveCanEdit = null)
-            }.onFailure { err ->
-                uiState = uiState.copy(errorMessage = err.message ?: "Error al crear la partitura de prueba")
-            }
-        }
-    }
-
-    private fun openPdfUri(uri: Uri) {
+    private fun openPdfUri(uri: Uri, programEntryId: String?) {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { PdfDocumentController.openUri(this@MainActivity, uri) }
             }
             result.onSuccess { opened ->
-                attachDocument(opened, driveCanEdit = null)
+                attachDocument(opened, driveCanEdit = null, programEntryId = programEntryId)
                 activeScreen = AppScreen.VIEWER
             }.onFailure { err ->
                 setLibraryError(err.message ?: "No se pudo abrir el archivo PDF")
@@ -789,7 +982,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun attachDocument(newController: PdfDocumentController, driveCanEdit: Boolean?) {
+    private fun attachDocument(
+        newController: PdfDocumentController,
+        driveCanEdit: Boolean?,
+        programEntryId: String?,
+    ) {
         inFlightPages.clear()
         saveJobs.values.forEach { it.cancel() }
         saveJobs.clear()
@@ -797,10 +994,14 @@ class MainActivity : ComponentActivity() {
         controller?.close()
         controller = newController
 
+        val prog = if (programEntryId != null) activeProgram else null
         uiState = uiState.copy(
             documentId = newController.documentId,
-            title = newController.title,
+            title = cleanPdfTitle(newController.title),
             driveCanEdit = driveCanEdit,
+            programFolderName = prog?.folderName,
+            programEntries = prog?.entries.orEmpty(),
+            activeProgramEntryId = programEntryId,
             pageIndex = 0,
             pageCount = newController.pageCount,
             pageDimensions = newController.pageDimensions,
@@ -919,6 +1120,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun cleanPdfTitle(name: String): String =
+        name.removeSuffix(".pdf").removeSuffix(".PDF")
+
     override fun onDestroy() {
         controller?.close()
         controller = null
@@ -927,7 +1131,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val PREF_READING_MODE = "reading_mode"
-        private const val PREF_LAST_DRIVE_FILE_ID = "last_drive_file_id"
         private const val MAX_RESIDENT_BITMAPS = 6
         private const val SCAN_STYLUS_BTN_1 = 104
         private const val SCAN_STYLUS_BTN_2 = 109

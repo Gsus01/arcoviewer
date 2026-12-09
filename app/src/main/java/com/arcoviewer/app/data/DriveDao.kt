@@ -63,4 +63,28 @@ interface DriveDao {
 
     @Query("DELETE FROM local_folders WHERE treeUri = :treeUri")
     suspend fun deleteLocalFolder(treeUri: String)
+
+    @Query("SELECT * FROM favorite_folders ORDER BY addedAtMs DESC")
+    fun observeFavoriteFolders(): Flow<List<FavoriteFolderEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFavoriteFolder(favorite: FavoriteFolderEntity)
+
+    @Query("DELETE FROM favorite_folders WHERE `key` = :key")
+    suspend fun deleteFavoriteFolder(key: String)
+
+    @Query("DELETE FROM favorite_folders WHERE isDrive = 1 AND rootId = :rootFolderId")
+    suspend fun deleteDriveFavoritesByRoot(rootFolderId: String)
+
+    @Query("DELETE FROM favorite_folders WHERE isDrive = 0 AND rootId = :treeUri")
+    suspend fun deleteLocalFavoritesByRoot(treeUri: String)
+
+    @Query("SELECT * FROM folder_score_order WHERE folderKey = :folderKey")
+    fun observeFolderScoreOrder(folderKey: String): Flow<FolderScoreOrderEntity?>
+
+    @Query("SELECT * FROM folder_score_order WHERE folderKey = :folderKey")
+    suspend fun getFolderScoreOrder(folderKey: String): FolderScoreOrderEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFolderScoreOrder(order: FolderScoreOrderEntity)
 }

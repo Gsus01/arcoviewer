@@ -23,6 +23,24 @@ data class LocalFolderEntity(
     val addedAtMs: Long,
 )
 
+@Entity(tableName = "favorite_folders")
+data class FavoriteFolderEntity(
+    @PrimaryKey val key: String,
+    val isDrive: Boolean,
+    val folderId: String,
+    val rootId: String,
+    val name: String,
+    val parentName: String,
+    val resourceKey: String? = null,
+    val addedAtMs: Long,
+)
+
+@Entity(tableName = "folder_score_order")
+data class FolderScoreOrderEntity(
+    @PrimaryKey val folderKey: String,
+    val orderedIdsJson: String,
+)
+
 @Entity(
     tableName = "drive_items",
     indices = [Index("parentId"), Index("rootFolderId")],
