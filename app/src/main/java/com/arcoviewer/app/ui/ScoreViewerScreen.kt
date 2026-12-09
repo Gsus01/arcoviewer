@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoFixNormal
 import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
@@ -77,6 +78,7 @@ import com.arcoviewer.app.pdf.RenderedPage
 data class ScoreViewerUiState(
     val documentId: String = "",
     val title: String = "",
+    val driveCanEdit: Boolean? = null,
     val pageIndex: Int = 0,
     val pageCount: Int = 0,
     val pageDimensions: List<PageDimensions> = emptyList(),
@@ -104,6 +106,7 @@ private enum class ActivePopover {
 fun ScoreViewerScreen(
     state: ScoreViewerUiState,
     onViewCreated: (ScoreAnnotationView) -> Unit,
+    onOpenLibrary: () -> Unit,
     onOpenPdf: () -> Unit,
     onOpenSampleScore: () -> Unit,
     onPreviousPage: () -> Unit,
@@ -218,7 +221,12 @@ fun ScoreViewerScreen(
         ) {
             TopScoreBar(
                 title = state.title,
+                driveCanEdit = state.driveCanEdit,
                 cropFitted = state.cropFitted,
+                onOpenLibrary = {
+                    activePopover = ActivePopover.NONE
+                    onOpenLibrary()
+                },
                 onOpenPdf = onOpenPdf,
                 onToggleAutoCrop = onToggleAutoCrop,
                 onOpenSettings = {
@@ -481,7 +489,9 @@ private fun EmptyScoreState(
 @Composable
 private fun TopScoreBar(
     title: String,
+    driveCanEdit: Boolean?,
     cropFitted: Boolean,
+    onOpenLibrary: () -> Unit,
     onOpenPdf: () -> Unit,
     onToggleAutoCrop: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -497,14 +507,45 @@ private fun TopScoreBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                text = title,
-                color = Color(0xFFF4F4F5),
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0x333F3F46),
+                modifier = Modifier.clickable(onClick = onOpenLibrary),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Cloud,
+                        contentDescription = "Biblioteca Drive",
+                        tint = Color(0xFFF59E0B),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Drive",
+                        color = Color(0xFFE4E4E7),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = Color(0xFFF4F4F5),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (driveCanEdit != null) {
+                    Text(
+                        text = if (driveCanEdit) "Drive · Editable" else "Drive · Solo lectura (capa local)",
+                        color = if (driveCanEdit) Color(0xFF93C5FD) else Color(0xFFA1A1AA),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = if (cropFitted) Color(0x33F59E0B) else Color(0x333F3F46),
