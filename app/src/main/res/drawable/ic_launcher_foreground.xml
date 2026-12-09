@@ -1,20 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Minimalist down-bow / up-bow motif -->
+    <!-- Exact 5-line musical staff centered in adaptive safe zone -->
     <path
-        android:strokeColor="#F4F4F5"
-        android:strokeWidth="5"
+        android:pathData="M24,39 L84,39 M24,46.5 L84,46.5 M24,54 L84,54 M24,61.5 L84,61.5 M24,69 L84,69"
+        android:strokeColor="#E6E4E4E7"
         android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M34,64 L34,38 L74,38 L74,64" />
+        android:strokeWidth="2.2" />
+    <!-- Subtle knockout halo separating slur from staff lines -->
     <path
-        android:strokeColor="#F59E0B"
-        android:strokeWidth="4.5"
-        android:strokeLineCap="round"
+        android:fillColor="#FF15161B"
+        android:pathData="M25,71.5 Q53.5,21 83,45.5 Q54.5,32.5 25,71.5 Z"
+        android:strokeColor="#FF15161B"
         android:strokeLineJoin="round"
-        android:pathData="M42,54 L54,74 L66,54" />
+        android:strokeWidth="3.8" />
+    <!-- Engraved tapered golden musical slur -->
+    <path android:pathData="M25,71.5 Q53.5,21 83,45.5 Q54.5,32.5 25,71.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="83"
+                android:endY="32"
+                android:startX="25"
+                android:startY="72"
+                android:type="linear">
+                <item
+                    android:color="#FFD97706"
+                    android:offset="0" />
+                <item
+                    android:color="#FFF59E0B"
+                    android:offset="0.5" />
+                <item
+                    android:color="#FFFDE68A"
+                    android:offset="1" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

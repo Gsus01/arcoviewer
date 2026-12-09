@@ -1,4 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0891b2"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">A</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E1F26"/>
+      <stop offset="100%" stop-color="#101115"/>
+    </linearGradient>
+    <linearGradient id="slur" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="50%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#FDE68A"/>
+    </linearGradient>
+  </defs>
+  <rect width="108" height="108" rx="24" fill="url(#bg)"/>
+  <g stroke="#E4E4E7" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.9">
+    <line x1="24" y1="39" x2="84" y2="39"/>
+    <line x1="24" y1="46.5" x2="84" y2="46.5"/>
+    <line x1="24" y1="54" x2="84" y2="54"/>
+    <line x1="24" y1="61.5" x2="84" y2="61.5"/>
+    <line x1="24" y1="69" x2="84" y2="69"/>
+  </g>
+  <path d="M25 71.5 Q53.5 21 83 45.5 Q54.5 32.5 25 71.5 Z" fill="#15161B" stroke="#15161B" stroke-width="3.8" stroke-linejoin="round"/>
+  <path d="M25 71.5 Q53.5 21 83 45.5 Q54.5 32.5 25 71.5 Z" fill="url(#slur)"/>
 </svg>
