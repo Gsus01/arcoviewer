@@ -304,6 +304,21 @@ class MusicRecognitionEndToEndTest {
                         "${tc.name} centerY mismatch: ${result.symbol.centerY} vs ${bounds.centerY}",
                         abs(result.symbol.centerY - bounds.centerY) <= 3.0f,
                     )
+                    // Verify eraser hit-test hits the symbol right on its rendered ink/curve!
+                    val hitX = if (result.symbol.kind == MusicSymbolKind.SLUR) {
+                        0.25f * result.symbol.startX + 0.5f * result.symbol.controlX + 0.25f * result.symbol.endX
+                    } else {
+                        result.symbol.centerX
+                    }
+                    val hitY = if (result.symbol.kind == MusicSymbolKind.SLUR) {
+                        0.25f * result.symbol.startY + 0.5f * result.symbol.controlY + 0.25f * result.symbol.endY
+                    } else {
+                        result.symbol.centerY
+                    }
+                    assertTrue(
+                        "Eraser failed to hit ${tc.name} at ($hitX, $hitY)",
+                        renderer.intersectsEraserSegment(result.symbol, hitX - 4f, hitY, hitX + 4f, hitY, 18f),
+                    )
                     recognizedSymbols.add(result.symbol)
                 }
             }

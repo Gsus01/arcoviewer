@@ -6,6 +6,7 @@ import com.arcoviewer.app.data.DriveDao
 import com.arcoviewer.app.music.MusicSymbolRenderer
 import com.arcoviewer.app.pdf.PdfInkExporter
 import com.arcoviewer.app.storage.StrokeStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
@@ -75,6 +76,8 @@ class DriveSyncEngine(
                 message = "Sin conexión · se subirá automáticamente al reconectar",
                 isTransientNetwork = true,
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (err: Exception) {
             Log.e("ArcoSync", "Unexpected sync error for $fileId", err)
             val msg = err.message ?: "Error al sincronizar con Google Drive"

@@ -76,24 +76,28 @@ class MusicSymbolRenderer(context: Context) {
         radius: Float,
     ): Boolean {
         if (symbol.kind == MusicSymbolKind.SLUR) {
-            // Sample points along the slur curve so erasing near the curve (not its empty interior) hits accurately.
-            val steps = 16
+            val steps = 24
+            val hitRadius = radius + 8f
             for (i in 0..steps) {
                 val t = i / steps.toFloat()
                 val mt = 1f - t
                 val bx = mt * mt * symbol.startX + 2f * mt * t * symbol.controlX + t * t * symbol.endX
                 val by = mt * mt * symbol.startY + 2f * mt * t * symbol.controlY + t * t * symbol.endY
-                if (distPointToSegment(bx, by, x0, y0, x1, y1) <= radius + 4f) return true
+                if (distPointToSegment(bx, by, x0, y0, x1, y1) <= hitRadius) return true
             }
             return false
         }
 
-        val halfW = max(symbol.width * 0.5f, 12f) + radius
-        val halfH = max(symbol.height * 0.5f, 12f) + radius
-        val left = symbol.centerX - halfW
-        val right = symbol.centerX + halfW
-        val top = symbol.centerY - halfH
-        val bottom = symbol.centerY + halfH
+        // Use the actual rendered vector path bounds so wide/clamped glyphs (e.g. pp, mf, small digits)
+        // always erase wherever ink is visible on screen.
+        val (path, _) = getOrBuildPath(symbol)
+        val bounds = RectF()
+        path.computeBounds(bounds, true)
+        val left = min(bounds.left, symbol.centerX - max(symbol.width * 0.5f, 14f)) - radius
+        val right = max(bounds.right, symbol.centerX + max(symbol.width * 0.5f, 14f)) + radius
+        val top = min(bounds.top, symbol.centerY - max(symbol.height * 0.5f, 14f)) - radius
+        val bottom = max(bounds.bottom, symbol.centerY + max(symbol.height * 0.5f, 14f)) + radius
+
         val segMinX = min(x0, x1)
         val segMaxX = max(x0, x1)
         val segMinY = min(y0, y1)

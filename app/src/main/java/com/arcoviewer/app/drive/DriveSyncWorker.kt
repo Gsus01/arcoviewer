@@ -11,6 +11,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.arcoviewer.app.data.ArcoDatabase
 import com.arcoviewer.app.storage.StrokeStore
+import java.util.concurrent.TimeUnit
 
 /**
  * Background offline upload queue worker. Runs automatically when connectivity returns
@@ -75,6 +76,7 @@ class DriveSyncWorker(
                 .build()
             val request = OneTimeWorkRequestBuilder<DriveSyncWorker>()
                 .setConstraints(constraints)
+                .setInitialDelay(4, TimeUnit.SECONDS)
                 .build()
             WorkManager.getInstance(context.applicationContext)
                 .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.REPLACE, request)

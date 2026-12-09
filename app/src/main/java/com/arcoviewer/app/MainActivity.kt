@@ -421,12 +421,13 @@ class MainActivity : ComponentActivity() {
 
     private fun changeReadingMode(mode: ReadingMode) {
         getPreferences(MODE_PRIVATE).edit().putString(PREF_READING_MODE, mode.name).apply()
+        val keepCrop = uiState.cropFitted
         uiState = uiState.copy(
             readingMode = mode,
             halfTurnActive = false,
-            cropFitted = true,
+            cropFitted = keepCrop,
             cropCommandSeq = uiState.cropCommandSeq + 1,
-            cropCommandValue = true,
+            cropCommandValue = keepCrop,
         )
         if (uiState.pageCount > 0) {
             ensurePageLoaded(uiState.pageIndex)
@@ -1342,9 +1343,9 @@ class MainActivity : ComponentActivity() {
             symbolsByPage = emptyMap(),
             canUndo = false,
             canRedo = false,
-            cropFitted = true,
+            cropFitted = false,
             cropCommandSeq = uiState.cropCommandSeq + 1,
-            cropCommandValue = true,
+            cropCommandValue = false,
             errorMessage = null,
         )
         ensurePageLoaded(0)

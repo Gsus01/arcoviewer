@@ -63,8 +63,8 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
     // Base crop rect currently applied to layout math; preserved when user pans/zooms manually
     // so unchecking the "Recorte" button never causes the page to jump.
-    private var layoutUsesCrop: Boolean = true
-    private var cropAxisLocked: Boolean = true
+    private var layoutUsesCrop: Boolean = false
+    private var cropAxisLocked: Boolean = false
     private var toolState: InkToolState = InkToolState()
 
     private var zoomScale: Float = 1f
@@ -370,8 +370,11 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
         this.toolState = toolState
         this.renderedPages = renderedPages
-        this.strokesByPage = strokesByPage
-        this.symbolsByPage = symbolsByPage
+        // Do not overwrite in-progress eraser edits if Compose recomposes mid-gesture (e.g. Drive sync status).
+        if (!isErasing) {
+            this.strokesByPage = strokesByPage
+            this.symbolsByPage = symbolsByPage
+        }
         this.cropAxisLocked = cropAxisLocked
         this.halfTurnActive = halfTurnActive && readingMode == ReadingMode.SINGLE_PAGE
 
@@ -660,6 +663,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         when (action) {
             MotionEvent.ACTION_DOWN -> {
                 scroller.forceFinished(true)
+                parent?.requestDisallowInterceptTouchEvent(true)
                 isErasing = true
                 dirtyErasedPages.clear()
                 lastErasePageIndex = pageIdx
@@ -828,6 +832,6 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
     companion object {
         private val IDENTITY_MATRIX = Matrix()
-        private const val ERASER_RADIUS_PAGE = 14f
+        private const val ERASER_RADIUS_PAGE = 18f
     }
 }
