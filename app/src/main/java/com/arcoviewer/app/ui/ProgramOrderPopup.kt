@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,13 +36,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -58,8 +62,8 @@ data class ProgramScoreEntry(
 )
 
 /**
- * Compact floating popup showing the ordered program of the current folder.
- * Users can tap any score to jump straight to it, or drag the handle to reorder.
+ * Compact floating popup showing the ordered file list of the current folder.
+ * Supports smooth drag-and-drop reordering with automatic edge scrolling on long lists.
  */
 @Composable
 fun ProgramOrderPopup(
@@ -73,12 +77,72 @@ fun ProgramOrderPopup(
     var localEntries by remember(entries) { mutableStateOf(entries) }
     LaunchedEffect(entries) { localEntries = entries }
 
-    var draggingIndex by remember { mutableIntStateOf(-1) }
+    val listState = rememberLazyListState()
+    var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
 
     val rowHeightDp = 56.dp
     val spacingDp = 6.dp
-    val stepPx = with(LocalDensity.current) { (rowHeightDp + spacingDp).toPx() }
+    val density = LocalDensity.current
+    val edgeZonePx = with(density) { 64.dp.toPx() }
+    val maxAutoScrollPxPerFrame = with(density) { 11.dp.toPx() }
+
+    // Scroll to active score when the popup opens so the user sees their current position immediately.
+    LaunchedEffect(activeScoreId) {
+        val idx = localEntries.indexOfFirst { it.id == activeScoreId }
+        if (idx > 2) {
+            listState.scrollToItem((idx - 2).coerceAtLeast(0))
+        }
+    }
+
+    fun trySwapWithNeighbor(draggedKey: String) {
+        val currentIdx = localEntries.indexOfFirst { it.id == draggedKey }
+        if (currentIdx < 0) return
+
+        val visibleItems = listState.layoutInfo.visibleItemsInfo
+        val draggedInfo = visibleItems.firstOrNull { it.key == draggedKey } ?: return
+        val draggedCenterY = draggedInfo.offset + draggedInfo.size * 0.5f + dragOffsetY
+
+        // Find any visible neighbor whose midpoint the dragged item has crossed.
+        val targetInfo = visibleItems.firstOrNull { candidate ->
+            if (candidate.key == draggedKey) return@firstOrNull false
+            val candidateIdx = candidate.index
+            val candidateCenterY = candidate.offset + candidate.size * 0.5f
+            (candidateIdx > currentIdx && draggedCenterY > candidateCenterY) ||
+                (candidateIdx < currentIdx && draggedCenterY < candidateCenterY)
+        } ?: return
+
+        val targetIdx = targetInfo.index
+        if (targetIdx !in localEntries.indices || targetIdx == currentIdx) return
+
+        val offsetDelta = targetInfo.offset - draggedInfo.offset
+        localEntries = ScoreOrderManager.moveItem(localEntries, currentIdx, targetIdx)
+        // Compensate dragOffsetY by the slot jump so the item stays pinned under the user's finger.
+        dragOffsetY -= offsetDelta.toFloat()
+    }
+
+    // Smooth auto-scroll when dragging near the top or bottom edge of the list.
+    LaunchedEffect(draggingId) {
+        val key = draggingId ?: return@LaunchedEffect
+        while (draggingId == key) {
+            withFrameNanos { }
+            val scrollDelta = computeEdgeScrollDelta(
+                listState = listState,
+                draggedKey = key,
+                dragOffsetY = dragOffsetY,
+                edgeZonePx = edgeZonePx,
+                maxSpeedPx = maxAutoScrollPxPerFrame,
+            )
+            if (scrollDelta != 0f) {
+                val consumed = listState.scrollBy(scrollDelta)
+                if (consumed != 0f) {
+                    // Keep the dragged row visually anchored under the pointer as the list scrolls beneath it.
+                    dragOffsetY += consumed
+                    trySwapWithNeighbor(key)
+                }
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -117,7 +181,7 @@ fun ProgramOrderPopup(
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                         Icon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = "Cerrar programa",
+                            contentDescription = "Cerrar",
                             tint = Color(0xFFA1A1AA),
                             modifier = Modifier.size(18.dp),
                         )
@@ -127,41 +191,47 @@ fun ProgramOrderPopup(
                 Spacer(Modifier.height(12.dp))
 
                 LazyColumn(
+                    state = listState,
+                    userScrollEnabled = draggingId == null,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 460.dp),
-                    contentPadding = PaddingValues(vertical = 2.dp),
+                        .heightIn(max = 460.dp)
+                        .clipToBounds(),
+                    contentPadding = PaddingValues(vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(spacingDp),
                 ) {
                     itemsIndexed(localEntries, key = { _, item -> item.id }) { index, entry ->
                         val isActive = entry.id == activeScoreId
-                        val isDragging = draggingIndex == index
+                        val isDragging = draggingId == entry.id
+
+                        val itemModifier = Modifier
+                            .fillMaxWidth()
+                            .height(rowHeightDp)
+                            .let { base -> if (isDragging) base else base.animateItem() }
+                            .zIndex(if (isDragging) 2f else 0f)
+                            .graphicsLayer {
+                                translationY = if (isDragging) dragOffsetY else 0f
+                                scaleX = if (isDragging) 1.02f else 1f
+                                scaleY = if (isDragging) 1.02f else 1f
+                                shadowElevation = if (isDragging) 16f else 0f
+                            }
+                            .border(
+                                width = if (isDragging || isActive) 1.dp else 0.dp,
+                                color = if (isDragging || isActive) Color(0x77F59E0B) else Color.Transparent,
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            .clickable(enabled = draggingId == null) {
+                                onSelectScore(entry)
+                            }
 
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = when {
-                                isDragging -> Color(0xFF2B2B33)
+                                isDragging -> Color(0xFF2B2B34)
                                 isActive -> Color(0x28F59E0B)
                                 else -> Color(0xFF212126)
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(rowHeightDp)
-                                .zIndex(if (isDragging) 1f else 0f)
-                                .graphicsLayer {
-                                    translationY = if (isDragging) dragOffsetY else 0f
-                                    scaleX = if (isDragging) 1.02f else 1f
-                                    scaleY = if (isDragging) 1.02f else 1f
-                                    shadowElevation = if (isDragging) 16f else 0f
-                                }
-                                .border(
-                                    width = if (isDragging || isActive) 1.dp else 0.dp,
-                                    color = if (isDragging || isActive) Color(0x66F59E0B) else Color.Transparent,
-                                    shape = RoundedCornerShape(14.dp),
-                                )
-                                .clickable(enabled = draggingIndex == -1) {
-                                    onSelectScore(entry)
-                                },
+                            modifier = itemModifier,
                         ) {
                             Row(
                                 modifier = Modifier
@@ -201,40 +271,24 @@ fun ProgramOrderPopup(
                                         .pointerInput(entry.id) {
                                             detectDragGestures(
                                                 onDragStart = {
-                                                    val idx = localEntries.indexOfFirst { it.id == entry.id }
-                                                    if (idx >= 0) {
-                                                        draggingIndex = idx
-                                                        dragOffsetY = 0f
-                                                    }
+                                                    draggingId = entry.id
+                                                    dragOffsetY = 0f
                                                 },
                                                 onDrag = { change, dragAmount ->
                                                     change.consume()
-                                                    if (draggingIndex < 0) return@detectDragGestures
+                                                    if (draggingId != entry.id) return@detectDragGestures
                                                     dragOffsetY += dragAmount.y
-                                                    val deltaSlots = (dragOffsetY / stepPx).toInt()
-                                                    if (deltaSlots != 0) {
-                                                        val target = (draggingIndex + deltaSlots)
-                                                            .coerceIn(0, localEntries.lastIndex)
-                                                        if (target != draggingIndex) {
-                                                            localEntries = ScoreOrderManager.moveItem(
-                                                                localEntries,
-                                                                draggingIndex,
-                                                                target,
-                                                            )
-                                                            dragOffsetY -= (target - draggingIndex) * stepPx
-                                                            draggingIndex = target
-                                                        }
-                                                    }
+                                                    trySwapWithNeighbor(entry.id)
                                                 },
                                                 onDragEnd = {
-                                                    if (draggingIndex >= 0) {
+                                                    if (draggingId == entry.id) {
                                                         onCommitOrder(localEntries.map { it.id })
                                                     }
-                                                    draggingIndex = -1
+                                                    draggingId = null
                                                     dragOffsetY = 0f
                                                 },
                                                 onDragCancel = {
-                                                    draggingIndex = -1
+                                                    draggingId = null
                                                     dragOffsetY = 0f
                                                 },
                                             )
@@ -254,5 +308,32 @@ fun ProgramOrderPopup(
                 }
             }
         }
+    }
+}
+
+private fun computeEdgeScrollDelta(
+    listState: LazyListState,
+    draggedKey: String,
+    dragOffsetY: Float,
+    edgeZonePx: Float,
+    maxSpeedPx: Float,
+): Float {
+    val layoutInfo = listState.layoutInfo
+    val draggedInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == draggedKey } ?: return 0f
+    val top = draggedInfo.offset + dragOffsetY
+    val bottom = top + draggedInfo.size
+    val viewportStart = layoutInfo.viewportStartOffset.toFloat()
+    val viewportEnd = layoutInfo.viewportEndOffset.toFloat()
+
+    return when {
+        top < viewportStart + edgeZonePx && listState.canScrollBackward -> {
+            val intensity = ((viewportStart + edgeZonePx - top) / edgeZonePx).coerceIn(0.15f, 1.2f)
+            -maxSpeedPx * intensity
+        }
+        bottom > viewportEnd - edgeZonePx && listState.canScrollForward -> {
+            val intensity = ((bottom - (viewportEnd - edgeZonePx)) / edgeZonePx).coerceIn(0.15f, 1.2f)
+            maxSpeedPx * intensity
+        }
+        else -> 0f
     }
 }

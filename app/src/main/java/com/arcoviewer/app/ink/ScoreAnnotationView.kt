@@ -109,8 +109,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     private val dryLayerView = object : View(context) {
         override fun computeScroll() {
             if (readingMode == ReadingMode.CONTINUOUS && scroller.computeScrollOffset()) {
-                val maxScroll = maxContinuousScroll()
-                docScrollY = scroller.currY.toFloat().coerceIn(0f, maxScroll)
+                docScrollY = scroller.currY.toFloat().coerceIn(minContinuousScroll(), maxContinuousScroll())
                 updateReportedVisiblePage()
                 postInvalidateOnAnimation()
             }
@@ -240,7 +239,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                     val docFocusY = docScrollY + detector.focusY
                     val newScroll = docFocusY * ratio - detector.focusY - focusDy
                     zoomScale = newZoom
-                    docScrollY = newScroll.coerceIn(0f, maxContinuousScroll())
+                    docScrollY = newScroll.coerceIn(minContinuousScroll(), maxContinuousScroll())
                     updateReportedVisiblePage()
                 }
                 onManualViewportAdjusted?.invoke()
@@ -280,7 +279,6 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                 velocityY: Float,
             ): Boolean {
                 if (readingMode == ReadingMode.CONTINUOUS) {
-                    val maxScroll = maxContinuousScroll().roundToInt()
                     scroller.fling(
                         0,
                         docScrollY.roundToInt(),
@@ -288,8 +286,8 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                         (-velocityY).roundToInt(),
                         0,
                         0,
-                        0,
-                        maxScroll,
+                        minContinuousScroll().roundToInt(),
+                        maxContinuousScroll().roundToInt(),
                     )
                     dryLayerView.postInvalidateOnAnimation()
                     return true
@@ -386,7 +384,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         if (readingMode == ReadingMode.SINGLE_PAGE) {
             panY = 0f
         } else {
-            docScrollY = docScrollY.coerceIn(0f, maxContinuousScroll())
+            docScrollY = docScrollY.coerceIn(minContinuousScroll(), maxContinuousScroll())
         }
         dryLayerView.invalidate()
     }
@@ -395,7 +393,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         if (readingMode != ReadingMode.CONTINUOUS || height <= 0) return
         scroller.forceFinished(true)
         val delta = height * fraction
-        docScrollY = (docScrollY + delta).coerceIn(0f, maxContinuousScroll())
+        docScrollY = (docScrollY + delta).coerceIn(minContinuousScroll(), maxContinuousScroll())
         updateReportedVisiblePage()
         dryLayerView.invalidate()
     }
@@ -465,6 +463,9 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             panX = panX,
             scrollY = docScrollY,
         )
+
+    private fun minContinuousScroll(): Float =
+        CoordinateMapper.minContinuousScrollY(height.toFloat())
 
     private fun maxContinuousScroll(): Float =
         CoordinateMapper.maxContinuousScrollY(
@@ -726,7 +727,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                                 if (!cropAxisLocked) {
                                     panX += dx
                                 }
-                                docScrollY = (docScrollY - dy).coerceIn(0f, maxContinuousScroll())
+                                docScrollY = (docScrollY - dy).coerceIn(minContinuousScroll(), maxContinuousScroll())
                                 updateReportedVisiblePage()
                             }
                             dryLayerView.invalidate()

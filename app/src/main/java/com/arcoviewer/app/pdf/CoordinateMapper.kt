@@ -171,6 +171,9 @@ object CoordinateMapper {
         )
     }
 
+    fun minContinuousScrollY(viewHeight: Float): Float =
+        -(viewHeight * 0.35f).coerceAtLeast(0f)
+
     fun maxContinuousScrollY(
         slots: List<ContinuousPageSlot>,
         viewWidth: Float,
@@ -182,6 +185,6 @@ object CoordinateMapper {
         val baseScale = viewWidth / (CANONICAL_PAGE_WIDTH * cropRect.width)
         val scale = baseScale * zoomScale.coerceIn(MIN_ZOOM, MAX_ZOOM)
         val totalPx = continuousTotalHeight(slots) * scale
-        return (totalPx - viewHeight * 0.3f).coerceAtLeast(0f)
+        return (totalPx - viewHeight * 0.35f).coerceAtLeast(0f)
     }
 }
