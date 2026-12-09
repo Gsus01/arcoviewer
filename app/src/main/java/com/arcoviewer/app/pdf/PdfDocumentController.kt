@@ -28,13 +28,16 @@ class PdfDocumentController private constructor(
     val title: String,
     private val pfd: ParcelFileDescriptor,
     private val renderer: PdfRenderer,
+    val pageDimensions: List<PageDimensions>,
 ) : Closeable {
 
     val pageCount: Int = renderer.pageCount
 
     private val renderMutex = Mutex()
-    private val cache = LruCache<Int, RenderedPage>(3)
+    private val cache = LruCache<Int, RenderedPage>(6)
     private val cropCache = mutableMapOf<Int, CropRect>()
+
+    fun getCachedPage(pageIndex: Int): RenderedPage? = cache.get(pageIndex)
 
     suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): RenderedPage? {
         if (pageIndex !in 0 until pageCount) return null
@@ -84,16 +87,28 @@ class PdfDocumentController private constructor(
             val pfd = context.contentResolver.openFileDescriptor(uri, "r")
                 ?: error("No se pudo abrir el PDF seleccionado")
             val renderer = PdfRenderer(pfd)
+            val dims = readAllPageDimensions(renderer)
             val title = queryDisplayName(context, uri) ?: uri.lastPathSegment ?: "Partitura"
             val docId = sha256Short(uri.toString())
-            return PdfDocumentController(docId, title, pfd, renderer)
+            return PdfDocumentController(docId, title, pfd, renderer, dims)
         }
 
         fun openFile(file: File, title: String = file.nameWithoutExtension): PdfDocumentController {
             val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
             val renderer = PdfRenderer(pfd)
+            val dims = readAllPageDimensions(renderer)
             val docId = sha256Short(file.absolutePath)
-            return PdfDocumentController(docId, title, pfd, renderer)
+            return PdfDocumentController(docId, title, pfd, renderer, dims)
+        }
+
+        private fun readAllPageDimensions(renderer: PdfRenderer): List<PageDimensions> {
+            val list = ArrayList<PageDimensions>(renderer.pageCount)
+            for (i in 0 until renderer.pageCount) {
+                renderer.openPage(i).use { p ->
+                    list.add(PageDimensions(p.width, p.height))
+                }
+            }
+            return list
         }
 
         private fun queryDisplayName(context: Context, uri: Uri): String? {

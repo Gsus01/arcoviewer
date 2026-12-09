@@ -1,48 +1,49 @@
 package com.arcoviewer.app.ink
 
 /**
- * Simple immutable undo/redo stack bounded to avoid unbounded memory growth during long rehearsals.
+ * Document-level undo/redo history where each entry records a single page's strokes
+ * before and after an edit. Works seamlessly in both single-page and continuous modes.
  */
-class UndoRedoHistory<T>(
-    initial: T,
-    private val maxStates: Int = 50,
-) {
-    private val undoStack = ArrayDeque<T>()
-    private val redoStack = ArrayDeque<T>()
+data class PageStrokeEdit<T>(
+    val pageIndex: Int,
+    val before: T,
+    val after: T,
+)
 
-    var current: T = initial
-        private set
+class DocumentUndoHistory<T>(
+    private val maxStates: Int = 60,
+) {
+    private val undoStack = ArrayDeque<PageStrokeEdit<T>>()
+    private val redoStack = ArrayDeque<PageStrokeEdit<T>>()
 
     val canUndo: Boolean get() = undoStack.isNotEmpty()
     val canRedo: Boolean get() = redoStack.isNotEmpty()
 
-    fun commit(next: T) {
-        if (next == current) return
-        undoStack.addLast(current)
+    fun record(pageIndex: Int, before: T, after: T) {
+        if (before == after) return
+        undoStack.addLast(PageStrokeEdit(pageIndex, before, after))
         while (undoStack.size > maxStates) {
             undoStack.removeFirst()
         }
         redoStack.clear()
-        current = next
     }
 
-    fun undo(): T? {
+    fun undo(): PageStrokeEdit<T>? {
         if (undoStack.isEmpty()) return null
-        redoStack.addLast(current)
-        current = undoStack.removeLast()
-        return current
+        val edit = undoStack.removeLast()
+        redoStack.addLast(edit)
+        return edit
     }
 
-    fun redo(): T? {
+    fun redo(): PageStrokeEdit<T>? {
         if (redoStack.isEmpty()) return null
-        undoStack.addLast(current)
-        current = redoStack.removeLast()
-        return current
+        val edit = redoStack.removeLast()
+        undoStack.addLast(edit)
+        return edit
     }
 
-    fun reset(state: T) {
+    fun clear() {
         undoStack.clear()
         redoStack.clear()
-        current = state
     }
 }

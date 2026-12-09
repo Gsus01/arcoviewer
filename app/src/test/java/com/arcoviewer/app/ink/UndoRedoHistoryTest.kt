@@ -9,37 +9,39 @@ import org.junit.Test
 class UndoRedoHistoryTest {
 
     @Test
-    fun supportsUndoRedoAndClearsRedoOnNewCommit() {
-        val history = UndoRedoHistory(listOf<String>())
+    fun tracksEditsAcrossMultiplePagesAndClearsRedoOnNewEdit() {
+        val history = DocumentUndoHistory<List<String>>()
         assertFalse(history.canUndo)
         assertFalse(history.canRedo)
 
-        history.commit(listOf("a"))
-        history.commit(listOf("a", "b"))
+        history.record(pageIndex = 0, before = emptyList(), after = listOf("a"))
+        history.record(pageIndex = 1, before = emptyList(), after = listOf("b"))
         assertTrue(history.canUndo)
         assertFalse(history.canRedo)
 
-        assertEquals(listOf("a"), history.undo())
+        val undo1 = history.undo()
+        assertEquals(PageStrokeEdit(1, emptyList(), listOf("b")), undo1)
         assertTrue(history.canRedo)
-        assertEquals(listOf("a", "b"), history.redo())
+
+        val redo1 = history.redo()
+        assertEquals(PageStrokeEdit(1, emptyList(), listOf("b")), redo1)
         assertFalse(history.canRedo)
 
-        assertEquals(listOf("a"), history.undo())
-        history.commit(listOf("a", "c"))
+        history.undo()
+        history.record(pageIndex = 0, before = listOf("a"), after = listOf("a", "c"))
         assertFalse(history.canRedo)
         assertNull(history.redo())
-        assertEquals(listOf("a", "c"), history.current)
     }
 
     @Test
     fun respectsMaxStatesBound() {
-        val history = UndoRedoHistory(0, maxStates = 2)
-        history.commit(1)
-        history.commit(2)
-        history.commit(3)
+        val history = DocumentUndoHistory<Int>(maxStates = 2)
+        history.record(0, 0, 1)
+        history.record(0, 1, 2)
+        history.record(0, 2, 3)
 
-        assertEquals(2, history.undo())
-        assertEquals(1, history.undo())
+        assertEquals(2, history.undo()?.before)
+        assertEquals(1, history.undo()?.before)
         assertNull(history.undo())
     }
 }

@@ -2,7 +2,6 @@ package com.arcoviewer.app.ink
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
@@ -13,6 +12,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.OverScroller
 import androidx.ink.authoring.InProgressStrokeId
 import androidx.ink.authoring.InProgressStrokesFinishedListener
 import androidx.ink.authoring.InProgressStrokesView
@@ -24,62 +24,78 @@ import androidx.ink.geometry.MutableVec
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke
 import androidx.input.motionprediction.MotionEventPredictor
+import com.arcoviewer.app.pdf.ContinuousPageSlot
 import com.arcoviewer.app.pdf.CoordinateMapper
 import com.arcoviewer.app.pdf.CropRect
+import com.arcoviewer.app.pdf.PageDimensions
 import com.arcoviewer.app.pdf.PageTransform
+import com.arcoviewer.app.pdf.ReadingMode
+import com.arcoviewer.app.pdf.RenderedPage
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * Combined sheet-music PDF renderer + low-latency Jetpack Ink surface.
- *
- * Input contract for orchestra stand use:
- * - Stylus (TOOL_TYPE_STYLUS / TOOL_TYPE_ERASER) always annotates or erases (side button = temporary eraser).
- * - Finger navigates (pinch-to-zoom, pan when zoomed, edge taps / horizontal swipe to turn pages, center tap toggles toolbar),
- *   unless [toolState.allowFingerDrawing] is explicitly enabled.
+ * Combined sheet-music PDF renderer + low-latency Jetpack Ink surface supporting both
+ * SINGLE_PAGE and CONTINUOUS (Drive-style) reading modes with free zoom & drag.
  */
 @SuppressLint("ViewConstructor")
 class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
-    var onStrokesCommitted: ((List<Stroke>) -> Unit)? = null
+    var onStrokesCommitted: ((pageIndex: Int, strokes: List<Stroke>) -> Unit)? = null
     var onPreviousPage: (() -> Unit)? = null
     var onNextPage: (() -> Unit)? = null
+    var onVisiblePageChanged: ((Int) -> Unit)? = null
+    var onRequestPage: ((Int) -> Unit)? = null
     var onToggleToolbar: (() -> Unit)? = null
+    var onManualViewportAdjusted: (() -> Unit)? = null
 
-    private var pageBitmap: Bitmap? = null
-    private var autoCropRect: CropRect = CropRect.FULL
-    private var autoCropEnabled: Boolean = true
+    private var readingMode: ReadingMode = ReadingMode.CONTINUOUS
+    private var documentKey: String = ""
+    private var pageDimensions: List<PageDimensions> = emptyList()
+    private var continuousSlots: List<ContinuousPageSlot> = emptyList()
+    private var renderedPages: Map<Int, RenderedPage> = emptyMap()
+    private var strokesByPage: Map<Int, List<Stroke>> = emptyMap()
+    private var currentSinglePageIndex: Int = 0
+
+    // Base crop rect currently applied to layout math; preserved when user pans/zooms manually
+    // so unchecking the "Recorte" button never causes the page to jump.
+    private var layoutUsesCrop: Boolean = true
     private var toolState: InkToolState = InkToolState()
-    private var finishedStrokes: List<Stroke> = emptyList()
 
     private var zoomScale: Float = 1f
     private var panX: Float = 0f
     private var panY: Float = 0f
-    private var pageTransform: PageTransform = PageTransform(1f, 0f, 0f, 1000f, 1414f)
-    private val pageToViewMatrix = Matrix()
-    private val viewToPageMatrix = Matrix()
+    private var docScrollY: Float = 0f
+    private var lastReportedVisiblePage: Int = -1
 
+    private val scroller = OverScroller(context)
     private val strokeRenderer = CanvasStrokeRenderer.create()
     private val inProgressStrokesView = InProgressStrokesView(context)
     private val predictor = MotionEventPredictor.newInstance(inProgressStrokesView)
 
     private var activeStrokePointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var activeStrokeId: InProgressStrokeId? = null
+    private var activeStrokePageIndex: Int = 0
+
     private var isErasing: Boolean = false
+    private var lastErasePageIndex: Int = -1
     private var lastErasePageX: Float = 0f
     private var lastErasePageY: Float = 0f
-    private var eraseDirty: Boolean = false
+    private val dirtyErasedPages = mutableSetOf<Int>()
     private var eraserCursorViewX: Float = -1f
     private var eraserCursorViewY: Float = -1f
 
     private var isScaling: Boolean = false
+    private var fingerDragActive: Boolean = false
+    private var dragMovedEnough: Boolean = false
     private var lastFingerX: Float = 0f
     private var lastFingerY: Float = 0f
-    private var fingerPanActive: Boolean = false
+    private var dragStartX: Float = 0f
+    private var dragStartY: Float = 0f
 
+    private val scratchMatrix = Matrix()
     private val backgroundColorInt = Color.parseColor("#141416")
-    private val pageShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-    }
+    private val pagePlaceholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val eraserCursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#CCEF4444")
@@ -88,44 +104,104 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     }
 
     private val dryLayerView = object : View(context) {
+        override fun computeScroll() {
+            if (readingMode == ReadingMode.CONTINUOUS && scroller.computeScrollOffset()) {
+                val maxScroll = maxContinuousScroll()
+                docScrollY = scroller.currY.toFloat().coerceIn(0f, maxScroll)
+                updateReportedVisiblePage()
+                postInvalidateOnAnimation()
+            }
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             canvas.drawColor(backgroundColorInt)
+            if (pageDimensions.isEmpty() || width <= 0 || height <= 0) return
 
-            val bmp = pageBitmap ?: return
-            val destRect = RectF(
-                pageTransform.pageToViewX(0f),
-                pageTransform.pageToViewY(0f),
-                pageTransform.pageToViewX(pageTransform.pageWidthCanonical),
-                pageTransform.pageToViewY(pageTransform.pageHeightCanonical),
-            )
-            canvas.drawRect(destRect, pageShadowPaint)
-            canvas.drawBitmap(bmp, null, destRect, bitmapPaint)
-
-            // CanvasStrokeRenderer expects the canvas to already carry stroke-to-view transform;
-            // pageToViewMatrix is also passed so Ink picks the right LOD/antialiasing scale.
-            canvas.save()
-            canvas.concat(pageToViewMatrix)
-            for (stroke in finishedStrokes) {
-                strokeRenderer.draw(canvas, stroke, pageToViewMatrix)
+            if (readingMode == ReadingMode.SINGLE_PAGE) {
+                drawPage(canvas, currentSinglePageIndex, computeSinglePageTransform(currentSinglePageIndex))
+            } else {
+                drawVisibleContinuousPages(canvas)
             }
-            canvas.restore()
 
             if (isErasing && eraserCursorViewX >= 0f && eraserCursorViewY >= 0f) {
-                val radiusPx = ERASER_RADIUS_PAGE * pageTransform.scale
-                canvas.drawCircle(eraserCursorViewX, eraserCursorViewY, radiusPx, eraserCursorPaint)
+                val scale = currentReferenceScale()
+                canvas.drawCircle(eraserCursorViewX, eraserCursorViewY, ERASER_RADIUS_PAGE * scale, eraserCursorPaint)
             }
+        }
+    }
+
+    private fun drawVisibleContinuousPages(canvas: Canvas) {
+        var centerPage = -1
+        var bestCenterDist = Float.MAX_VALUE
+        val viewCenterY = height * 0.5f
+
+        for (slot in continuousSlots) {
+            val transform = computeContinuousTransform(slot)
+            val topView = transform.pageToViewY(0f)
+            val bottomView = transform.pageToViewY(slot.canonicalHeight)
+
+            // Skip pages outside viewport, but pre-request 1 screen height ahead/behind.
+            if (bottomView < -height * 0.6f || topView > height * 1.6f) continue
+            if (renderedPages[slot.pageIndex] == null) {
+                onRequestPage?.invoke(slot.pageIndex)
+            }
+            if (bottomView < 0f || topView > height.toFloat()) continue
+
+            drawPage(canvas, slot.pageIndex, transform)
+
+            val pageCenterY = (topView + bottomView) * 0.5f
+            val dist = abs(pageCenterY - viewCenterY)
+            if (dist < bestCenterDist) {
+                bestCenterDist = dist
+                centerPage = slot.pageIndex
+            }
+        }
+
+        if (centerPage >= 0 && centerPage != lastReportedVisiblePage) {
+            lastReportedVisiblePage = centerPage
+            onVisiblePageChanged?.invoke(centerPage)
+        }
+    }
+
+    private fun drawPage(canvas: Canvas, pageIndex: Int, transform: PageTransform) {
+        val destRect = RectF(
+            transform.pageToViewX(0f),
+            transform.pageToViewY(0f),
+            transform.pageToViewX(transform.pageWidthCanonical),
+            transform.pageToViewY(transform.pageHeightCanonical),
+        )
+        canvas.drawRect(destRect, pagePlaceholderPaint)
+
+        val rendered = renderedPages[pageIndex]
+        if (rendered != null) {
+            canvas.drawBitmap(rendered.bitmap, null, destRect, bitmapPaint)
+        } else {
+            onRequestPage?.invoke(pageIndex)
+        }
+
+        val strokes = strokesByPage[pageIndex].orEmpty()
+        if (strokes.isNotEmpty()) {
+            transform.toPageToViewMatrix(scratchMatrix)
+            canvas.save()
+            canvas.concat(scratchMatrix)
+            for (stroke in strokes) {
+                strokeRenderer.draw(canvas, stroke, scratchMatrix)
+            }
+            canvas.restore()
         }
     }
 
     private val finishedListener = object : InProgressStrokesFinishedListener {
         override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) {
             if (strokes.isEmpty()) return
-            val updated = finishedStrokes + strokes.values
-            finishedStrokes = updated
+            val targetPage = activeStrokePageIndex
+            val existing = strokesByPage[targetPage].orEmpty()
+            val updated = existing + strokes.values
+            strokesByPage = strokesByPage + (targetPage to updated)
             dryLayerView.invalidate()
             inProgressStrokesView.removeFinishedStrokes(strokes.keys)
-            onStrokesCommitted?.invoke(updated)
+            onStrokesCommitted?.invoke(targetPage, updated)
         }
     }
 
@@ -133,22 +209,31 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                scroller.forceFinished(true)
                 isScaling = true
                 return true
             }
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                val oldScale = zoomScale
-                val newScale = (zoomScale * detector.scaleFactor).coerceIn(
+                val oldZoom = zoomScale
+                val newZoom = (zoomScale * detector.scaleFactor).coerceIn(
                     CoordinateMapper.MIN_ZOOM,
                     CoordinateMapper.MAX_ZOOM,
                 )
-                if (newScale != oldScale) {
-                    val ratio = newScale / oldScale
+                if (newZoom != oldZoom) {
+                    val ratio = newZoom / oldZoom
                     panX = (panX - (detector.focusX - width * 0.5f)) * ratio + (detector.focusX - width * 0.5f)
-                    panY = (panY - (detector.focusY - height * 0.5f)) * ratio + (detector.focusY - height * 0.5f)
-                    zoomScale = newScale
-                    recomputeTransform()
+                    if (readingMode == ReadingMode.SINGLE_PAGE) {
+                        panY = (panY - (detector.focusY - height * 0.5f)) * ratio + (detector.focusY - height * 0.5f)
+                    } else {
+                        val docFocusY = docScrollY + detector.focusY
+                        val newScroll = docFocusY * ratio - detector.focusY
+                        zoomScale = newZoom
+                        docScrollY = newScroll.coerceIn(0f, maxContinuousScroll())
+                    }
+                    zoomScale = newZoom
+                    onManualViewportAdjusted?.invoke()
+                    dryLayerView.invalidate()
                 }
                 return true
             }
@@ -164,23 +249,40 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 if (width <= 0) return false
+                if (readingMode == ReadingMode.CONTINUOUS) {
+                    // In continuous mode, a tap anywhere only toggles the UI.
+                    onToggleToolbar?.invoke()
+                    return true
+                }
                 val fraction = e.x / width.toFloat()
                 when {
-                    fraction < 0.28f -> onPreviousPage?.invoke()
-                    fraction > 0.72f -> onNextPage?.invoke()
+                    fraction < 0.25f -> onPreviousPage?.invoke()
+                    fraction > 0.75f -> onNextPage?.invoke()
                     else -> onToggleToolbar?.invoke()
                 }
                 return true
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (abs(zoomScale - 1f) > 0.05f) {
-                    resetZoom()
+                scroller.forceFinished(true)
+                if (abs(zoomScale - 1f) > 0.05f || abs(panX) > 20f) {
+                    zoomScale = 1f
+                    panX = 0f
+                    if (readingMode == ReadingMode.SINGLE_PAGE) panY = 0f
+                    dryLayerView.invalidate()
                 } else {
+                    val oldZoom = zoomScale
                     zoomScale = 2f
+                    val ratio = zoomScale / oldZoom
                     panX = (width * 0.5f - e.x) * 0.8f
-                    panY = (height * 0.5f - e.y) * 0.8f
-                    recomputeTransform()
+                    if (readingMode == ReadingMode.SINGLE_PAGE) {
+                        panY = (height * 0.5f - e.y) * 0.8f
+                    } else {
+                        val docFocusY = docScrollY + e.y
+                        docScrollY = (docFocusY * ratio - e.y).coerceIn(0f, maxContinuousScroll())
+                    }
+                    onManualViewportAdjusted?.invoke()
+                    dryLayerView.invalidate()
                 }
                 return true
             }
@@ -191,12 +293,28 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                 velocityX: Float,
                 velocityY: Float,
             ): Boolean {
-                if (zoomScale > 1.05f) return false
-                val dx = e2.x - (e1?.x ?: e2.x)
-                val dy = e2.y - (e1?.y ?: e2.y)
-                if (abs(dx) > abs(dy) * 1.4f && abs(dx) > 90f && abs(velocityX) > 350f) {
-                    if (dx < 0) onNextPage?.invoke() else onPreviousPage?.invoke()
+                if (readingMode == ReadingMode.CONTINUOUS) {
+                    val maxScroll = maxContinuousScroll().roundToInt()
+                    scroller.fling(
+                        0,
+                        docScrollY.roundToInt(),
+                        0,
+                        (-velocityY).roundToInt(),
+                        0,
+                        0,
+                        0,
+                        maxScroll,
+                    )
+                    dryLayerView.postInvalidateOnAnimation()
                     return true
+                }
+                if (zoomScale <= 1.05f && abs(panX) < 30f) {
+                    val dx = e2.x - (e1?.x ?: e2.x)
+                    val dy = e2.y - (e1?.y ?: e2.y)
+                    if (abs(dx) > abs(dy) * 1.4f && abs(dx) > 90f && abs(velocityX) > 450f) {
+                        if (dx < 0) onNextPage?.invoke() else onPreviousPage?.invoke()
+                        return true
+                    }
                 }
                 return false
             }
@@ -211,71 +329,199 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         inProgressStrokesView.eagerInit()
     }
 
-    fun setPage(bitmap: Bitmap?, cropRect: CropRect, strokes: List<Stroke>, resetViewport: Boolean) {
-        val pageChanged = pageBitmap !== bitmap || autoCropRect != cropRect || resetViewport
-        if (pageChanged) {
-            cancelActiveInk()
-            pageBitmap = bitmap
-            autoCropRect = cropRect
-            if (resetViewport) {
-                zoomScale = 1f
-                panX = 0f
-                panY = 0f
-            }
-            finishedStrokes = strokes
-            recomputeTransform()
-        } else if (finishedStrokes !== strokes) {
-            finishedStrokes = strokes
-            dryLayerView.invalidate()
-        }
-    }
+    fun updateState(
+        documentKey: String,
+        readingMode: ReadingMode,
+        pageDimensions: List<PageDimensions>,
+        singlePageIndex: Int,
+        renderedPages: Map<Int, RenderedPage>,
+        strokesByPage: Map<Int, List<Stroke>>,
+        toolState: InkToolState,
+    ) {
+        val docChanged = this.documentKey != documentKey
+        val modeChanged = this.readingMode != readingMode
+        val singlePageChanged = readingMode == ReadingMode.SINGLE_PAGE && this.currentSinglePageIndex != singlePageIndex
 
-    fun setStrokes(strokes: List<Stroke>) {
-        finishedStrokes = strokes
+        this.toolState = toolState
+        this.renderedPages = renderedPages
+        this.strokesByPage = strokesByPage
+
+        if (docChanged || this.pageDimensions != pageDimensions) {
+            cancelActiveInk()
+            scroller.forceFinished(true)
+            this.documentKey = documentKey
+            this.pageDimensions = pageDimensions
+            this.continuousSlots = CoordinateMapper.buildContinuousLayout(pageDimensions)
+            this.currentSinglePageIndex = singlePageIndex
+            this.zoomScale = 1f
+            this.panX = 0f
+            this.panY = 0f
+            this.docScrollY = 0f
+            this.lastReportedVisiblePage = -1
+        }
+
+        if (modeChanged) {
+            cancelActiveInk()
+            scroller.forceFinished(true)
+            val targetPage = if (readingMode == ReadingMode.CONTINUOUS) {
+                this.currentSinglePageIndex
+            } else {
+                lastReportedVisiblePage.coerceIn(0, (pageDimensions.size - 1).coerceAtLeast(0))
+            }
+            this.readingMode = readingMode
+            this.currentSinglePageIndex = singlePageIndex
+            this.zoomScale = 1f
+            this.panX = 0f
+            this.panY = 0f
+            if (readingMode == ReadingMode.CONTINUOUS) {
+                scrollToPage(targetPage)
+            }
+        } else if (singlePageChanged) {
+            cancelActiveInk()
+            this.currentSinglePageIndex = singlePageIndex
+            this.zoomScale = 1f
+            this.panX = 0f
+            this.panY = 0f
+        }
+
         dryLayerView.invalidate()
     }
 
-    fun setAutoCropEnabled(enabled: Boolean) {
-        if (autoCropEnabled == enabled) return
-        autoCropEnabled = enabled
+    /**
+     * Explicitly applies or resets automatic margin crop fit (triggered by the user tapping "Recorte").
+     */
+    fun applyCropFit(useCrop: Boolean) {
+        scroller.forceFinished(true)
+        layoutUsesCrop = useCrop
         zoomScale = 1f
         panX = 0f
-        panY = 0f
-        recomputeTransform()
+        if (readingMode == ReadingMode.SINGLE_PAGE) {
+            panY = 0f
+        } else {
+            docScrollY = docScrollY.coerceIn(0f, maxContinuousScroll())
+        }
+        dryLayerView.invalidate()
     }
 
-    fun setToolState(state: InkToolState) {
-        toolState = state
+    fun scrollContinuousByScreenFraction(fraction: Float) {
+        if (readingMode != ReadingMode.CONTINUOUS || height <= 0) return
+        scroller.forceFinished(true)
+        val delta = height * fraction
+        docScrollY = (docScrollY + delta).coerceIn(0f, maxContinuousScroll())
+        updateReportedVisiblePage()
+        dryLayerView.invalidate()
     }
 
-    fun resetZoom() {
-        zoomScale = 1f
-        panX = 0f
-        panY = 0f
-        recomputeTransform()
+    private fun scrollToPage(pageIndex: Int) {
+        val slot = continuousSlots.getOrNull(pageIndex) ?: return
+        val scale = currentReferenceScale()
+        docScrollY = (slot.topDocY * scale).coerceIn(0f, maxContinuousScroll())
+        lastReportedVisiblePage = pageIndex
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
-        recomputeTransform()
+    private fun updateReportedVisiblePage() {
+        if (readingMode != ReadingMode.CONTINUOUS || continuousSlots.isEmpty()) return
+        val center = height * 0.5f
+        var bestIdx = lastReportedVisiblePage.coerceAtLeast(0)
+        var bestDist = Float.MAX_VALUE
+        for (slot in continuousSlots) {
+            val t = computeContinuousTransform(slot)
+            val mid = (t.pageToViewY(0f) + t.pageToViewY(slot.canonicalHeight)) * 0.5f
+            val dist = abs(mid - center)
+            if (dist < bestDist) {
+                bestDist = dist
+                bestIdx = slot.pageIndex
+            }
+        }
+        if (bestIdx != lastReportedVisiblePage) {
+            lastReportedVisiblePage = bestIdx
+            onVisiblePageChanged?.invoke(bestIdx)
+        }
     }
 
-    private fun recomputeTransform() {
-        val bmp = pageBitmap
-        val effectiveCrop = if (autoCropEnabled) autoCropRect else CropRect.FULL
-        pageTransform = CoordinateMapper.computePageTransform(
+    private fun effectiveCropRect(pageIndex: Int): CropRect {
+        if (!layoutUsesCrop) return CropRect.FULL
+        return renderedPages[pageIndex]?.cropRect
+            ?: renderedPages.values.firstOrNull()?.cropRect
+            ?: CropRect.FULL
+    }
+
+    private fun continuousCropRect(): CropRect {
+        if (!layoutUsesCrop) return CropRect.FULL
+        return renderedPages[lastReportedVisiblePage]?.cropRect
+            ?: renderedPages[0]?.cropRect
+            ?: renderedPages.values.firstOrNull()?.cropRect
+            ?: CropRect.FULL
+    }
+
+    private fun computeSinglePageTransform(pageIndex: Int): PageTransform {
+        val dims = pageDimensions.getOrNull(pageIndex) ?: PageDimensions(1000, 1414)
+        return CoordinateMapper.computePageTransform(
             viewWidth = width.toFloat(),
             viewHeight = height.toFloat(),
-            bitmapWidth = bmp?.width ?: 1000,
-            bitmapHeight = bmp?.height ?: 1414,
-            cropRect = effectiveCrop,
+            bitmapWidth = dims.width,
+            bitmapHeight = dims.height,
+            cropRect = effectiveCropRect(pageIndex),
             zoomScale = zoomScale,
             panX = panX,
             panY = panY,
         )
-        pageTransform.toPageToViewMatrix(pageToViewMatrix)
-        pageTransform.toViewToPageMatrix(viewToPageMatrix)
-        dryLayerView.invalidate()
+    }
+
+    private fun computeContinuousTransform(slot: ContinuousPageSlot): PageTransform =
+        CoordinateMapper.computeContinuousPageTransform(
+            slot = slot,
+            viewWidth = width.toFloat(),
+            cropRect = continuousCropRect(),
+            zoomScale = zoomScale,
+            panX = panX,
+            scrollY = docScrollY,
+        )
+
+    private fun maxContinuousScroll(): Float =
+        CoordinateMapper.maxContinuousScrollY(
+            slots = continuousSlots,
+            viewWidth = width.toFloat(),
+            viewHeight = height.toFloat(),
+            cropRect = continuousCropRect(),
+            zoomScale = zoomScale,
+        )
+
+    private fun currentReferenceScale(): Float =
+        if (readingMode == ReadingMode.SINGLE_PAGE) {
+            computeSinglePageTransform(currentSinglePageIndex).scale
+        } else {
+            val slot = continuousSlots.firstOrNull() ?: return 1f
+            computeContinuousTransform(slot).scale
+        }
+
+    private fun pageTransformFor(pageIndex: Int): PageTransform =
+        if (readingMode == ReadingMode.SINGLE_PAGE) {
+            computeSinglePageTransform(pageIndex)
+        } else {
+            val slot = continuousSlots.getOrNull(pageIndex)
+                ?: ContinuousPageSlot(pageIndex, 0f, 1414f, 1414f)
+            computeContinuousTransform(slot)
+        }
+
+    private fun findPageAtViewY(viewY: Float): Int {
+        if (readingMode == ReadingMode.SINGLE_PAGE || continuousSlots.isEmpty()) {
+            return currentSinglePageIndex
+        }
+        var closestIdx = 0
+        var closestDist = Float.MAX_VALUE
+        for (slot in continuousSlots) {
+            val t = computeContinuousTransform(slot)
+            val top = t.pageToViewY(0f)
+            val bottom = t.pageToViewY(slot.canonicalHeight)
+            if (viewY in top..bottom) return slot.pageIndex
+            val dist = minOf(abs(viewY - top), abs(viewY - bottom))
+            if (dist < closestDist) {
+                closestDist = dist
+                closestIdx = slot.pageIndex
+            }
+        }
+        return closestIdx
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -285,7 +531,6 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         val isStylusEvent = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
         val shouldDraw = isStylusEvent || (toolState.allowFingerDrawing && event.pointerCount == 1 && !isScaling)
 
-        // If a stylus is actively drawing/erasing, ignore palm/finger events completely.
         if (activeStrokeId != null || isErasing) {
             if (!isStylusEvent && !toolState.allowFingerDrawing) return true
             return handleInkEvent(event, toolType)
@@ -316,13 +561,19 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         predictor.record(event)
         when (action) {
             MotionEvent.ACTION_DOWN -> {
+                scroller.forceFinished(true)
                 parent?.requestDisallowInterceptTouchEvent(true)
                 requestUnbufferedDispatch(event)
+
+                val targetPage = findPageAtViewY(event.y)
+                activeStrokePageIndex = targetPage
+                val viewToPage = pageTransformFor(targetPage).toViewToPageMatrix()
+
                 val strokeId = inProgressStrokesView.startStroke(
                     event = event,
                     pointerId = pointerId,
                     brush = toolState.toBrush(),
-                    motionEventToWorldTransform = viewToPageMatrix,
+                    motionEventToWorldTransform = viewToPage,
                     strokeToWorldTransform = IDENTITY_MATRIX,
                 )
                 activeStrokePointerId = pointerId
@@ -364,18 +615,22 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
     private fun handleEraseEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
-        val px = pageTransform.viewToPageX(event.x)
-        val py = pageTransform.viewToPageY(event.y)
+        val pageIdx = findPageAtViewY(event.y)
+        val transform = pageTransformFor(pageIdx)
+        val px = transform.viewToPageX(event.x)
+        val py = transform.viewToPageY(event.y)
 
         when (action) {
             MotionEvent.ACTION_DOWN -> {
+                scroller.forceFinished(true)
                 isErasing = true
-                eraseDirty = false
+                dirtyErasedPages.clear()
+                lastErasePageIndex = pageIdx
                 lastErasePageX = px
                 lastErasePageY = py
                 eraserCursorViewX = event.x
                 eraserCursorViewY = event.y
-                eraseAtSegment(px, py, px, py)
+                eraseAtSegment(pageIdx, px, py, px, py)
                 dryLayerView.invalidate()
                 return true
             }
@@ -384,7 +639,12 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                 if (!isErasing) return true
                 eraserCursorViewX = event.x
                 eraserCursorViewY = event.y
-                eraseAtSegment(lastErasePageX, lastErasePageY, px, py)
+                if (pageIdx == lastErasePageIndex) {
+                    eraseAtSegment(pageIdx, lastErasePageX, lastErasePageY, px, py)
+                } else {
+                    eraseAtSegment(pageIdx, px, py, px, py)
+                }
+                lastErasePageIndex = pageIdx
                 lastErasePageX = px
                 lastErasePageY = py
                 dryLayerView.invalidate()
@@ -392,11 +652,14 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (isErasing && eraseDirty) {
-                    onStrokesCommitted?.invoke(finishedStrokes)
+                if (isErasing && dirtyErasedPages.isNotEmpty()) {
+                    for (dirtyPage in dirtyErasedPages) {
+                        onStrokesCommitted?.invoke(dirtyPage, strokesByPage[dirtyPage].orEmpty())
+                    }
                 }
                 isErasing = false
-                eraseDirty = false
+                dirtyErasedPages.clear()
+                lastErasePageIndex = -1
                 eraserCursorViewX = -1f
                 eraserCursorViewY = -1f
                 dryLayerView.invalidate()
@@ -406,16 +669,17 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         return true
     }
 
-    private fun eraseAtSegment(x0: Float, y0: Float, x1: Float, y1: Float) {
-        if (finishedStrokes.isEmpty()) return
+    private fun eraseAtSegment(pageIndex: Int, x0: Float, y0: Float, x1: Float, y1: Float) {
+        val current = strokesByPage[pageIndex].orEmpty()
+        if (current.isEmpty()) return
         val segment = MutableSegment(MutableVec(x0, y0), MutableVec(x1, y1))
         val sweep = MutableParallelogram().populateFromSegmentAndPadding(segment, ERASER_RADIUS_PAGE)
-        val remaining = finishedStrokes.filterNot { stroke ->
+        val remaining = current.filterNot { stroke ->
             stroke.shape.intersects(sweep, AffineTransform.IDENTITY)
         }
-        if (remaining.size != finishedStrokes.size) {
-            finishedStrokes = remaining
-            eraseDirty = true
+        if (remaining.size != current.size) {
+            strokesByPage = strokesByPage + (pageIndex to remaining)
+            dirtyErasedPages.add(pageIndex)
         }
     }
 
@@ -423,24 +687,55 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         scaleDetector.onTouchEvent(event)
         gestureDetector.onTouchEvent(event)
 
-        if (!isScaling && zoomScale > 1.01f) {
+        if (!isScaling) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    scroller.forceFinished(true)
+                    dragStartX = event.x
+                    dragStartY = event.y
                     lastFingerX = event.x
                     lastFingerY = event.y
-                    fingerPanActive = true
+                    fingerDragActive = true
+                    dragMovedEnough = false
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    fingerDragActive = false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (fingerPanActive && event.pointerCount == 1) {
-                        panX += event.x - lastFingerX
-                        panY += event.y - lastFingerY
+                    if (fingerDragActive && event.pointerCount == 1) {
+                        val dx = event.x - lastFingerX
+                        val dy = event.y - lastFingerY
                         lastFingerX = event.x
                         lastFingerY = event.y
-                        recomputeTransform()
+
+                        if (!dragMovedEnough) {
+                            val totalDx = event.x - dragStartX
+                            val totalDy = event.y - dragStartY
+                            if (abs(totalDx) > 8f || abs(totalDy) > 8f) {
+                                dragMovedEnough = true
+                            }
+                        }
+
+                        if (dragMovedEnough) {
+                            panX += dx
+                            if (readingMode == ReadingMode.SINGLE_PAGE) {
+                                panY += dy
+                                onManualViewportAdjusted?.invoke()
+                            } else {
+                                docScrollY = (docScrollY - dy).coerceIn(0f, maxContinuousScroll())
+                                updateReportedVisiblePage()
+                                // Vertical reading scroll preserves margin crop fit; horizontal drag breaks it.
+                                if (abs(panX) > 14f) {
+                                    onManualViewportAdjusted?.invoke()
+                                }
+                            }
+                            dryLayerView.invalidate()
+                        }
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    fingerPanActive = false
+                    fingerDragActive = false
+                    dragMovedEnough = false
                 }
             }
         }
@@ -452,6 +747,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         activeStrokeId = null
         activeStrokePointerId = MotionEvent.INVALID_POINTER_ID
         isErasing = false
+        dirtyErasedPages.clear()
         eraserCursorViewX = -1f
         eraserCursorViewY = -1f
     }
