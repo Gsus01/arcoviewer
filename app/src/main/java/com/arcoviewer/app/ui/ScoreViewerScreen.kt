@@ -666,9 +666,9 @@ private fun TopScoreBar(
                 }
             }
             if (driveCanEdit != null) {
-                DriveSyncPill(
+                DriveSyncStatusIndicator(
                     status = driveSyncStatus,
-                    onClick = onSyncDriveNow,
+                    onRetry = onSyncDriveNow,
                 )
             }
             Surface(
@@ -707,47 +707,38 @@ private fun TopScoreBar(
 }
 
 @Composable
-private fun DriveSyncPill(
+private fun DriveSyncStatusIndicator(
     status: DriveSyncStatus,
-    onClick: () -> Unit,
+    onRetry: () -> Unit,
 ) {
-    val bgColor = when (status) {
-        DriveSyncStatus.SYNCED -> Color(0x2222C55E)
-        DriveSyncStatus.PENDING, DriveSyncStatus.SYNCING -> Color(0x33F59E0B)
-        DriveSyncStatus.ERROR -> Color(0x33EF4444)
-        DriveSyncStatus.IDLE -> Color(0x333F3F46)
-    }
     val tint = when (status) {
         DriveSyncStatus.SYNCED -> Color(0xFF4ADE80)
         DriveSyncStatus.PENDING, DriveSyncStatus.SYNCING -> Color(0xFFF59E0B)
         DriveSyncStatus.ERROR -> Color(0xFFFCA5A5)
-        DriveSyncStatus.IDLE -> Color(0xFFD4D4D8)
+        DriveSyncStatus.IDLE -> Color(0xFFA1A1AA)
     }
     val label = when (status) {
         DriveSyncStatus.SYNCED -> "Guardado"
-        DriveSyncStatus.SYNCING -> "Subiendo"
-        DriveSyncStatus.PENDING -> "Subir"
+        DriveSyncStatus.SYNCING -> "Guardando..."
+        DriveSyncStatus.PENDING -> "Pendiente"
         DriveSyncStatus.ERROR -> "Reintentar"
-        DriveSyncStatus.IDLE -> "Subir"
+        DriveSyncStatus.IDLE -> "Al día"
     }
     val icon = when (status) {
-        DriveSyncStatus.SYNCED -> Icons.Default.CloudDone
+        DriveSyncStatus.SYNCED, DriveSyncStatus.IDLE -> Icons.Default.CloudDone
         DriveSyncStatus.ERROR -> Icons.Default.CloudOff
         else -> Icons.Default.CloudUpload
     }
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = bgColor,
-        modifier = Modifier.clickable(enabled = status != DriveSyncStatus.SYNCING, onClick = onClick),
-    ) {
+
+    val content: @Composable () -> Unit = {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = if (status == DriveSyncStatus.ERROR) 12.dp else 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (status == DriveSyncStatus.SYNCING) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(16.dp),
                     strokeWidth = 2.dp,
                     color = tint,
                 )
@@ -756,15 +747,27 @@ private fun DriveSyncPill(
                     imageVector = icon,
                     contentDescription = label,
                     tint = tint,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(18.dp),
                 )
             }
             Text(
                 text = label,
                 color = tint,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
             )
         }
+    }
+
+    if (status == DriveSyncStatus.ERROR) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0x33EF4444),
+            modifier = Modifier.clickable(onClick = onRetry),
+        ) {
+            content()
+        }
+    } else {
+        content()
     }
 }
 

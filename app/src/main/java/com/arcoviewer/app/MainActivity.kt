@@ -991,7 +991,7 @@ class MainActivity : ComponentActivity() {
                     } else if (uiState.driveFileId == fileId) {
                         uiState = uiState.copy(
                             driveSyncStatus = DriveSyncStatus.ERROR,
-                            driveSyncMessage = "Pulsa Subir para renovar permiso de Drive",
+                            driveSyncMessage = "Pulsa Reintentar para renovar permiso de Drive",
                         )
                     }
                 }
@@ -1018,7 +1018,7 @@ class MainActivity : ComponentActivity() {
                 if (uiState.driveFileId == fileId) {
                     uiState = uiState.copy(
                         driveSyncStatus = if (stillPending) DriveSyncStatus.PENDING else DriveSyncStatus.SYNCED,
-                        driveSyncMessage = if (stillPending) null else "Guardado en Drive",
+                        driveSyncMessage = null,
                     )
                 }
                 if (stillPending) scheduleDebouncedDriveSync(fileId)
