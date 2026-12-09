@@ -63,7 +63,7 @@ data class ProgramScoreEntry(
 
 /**
  * Compact floating popup showing the ordered file list of the current folder.
- * Supports smooth drag-and-drop reordering with automatic edge scrolling on long lists.
+ * Uses deterministic fixed-slot stepping, boundary clamping, and edge auto-scroll.
  */
 @Composable
 fun ProgramOrderPopup(
@@ -75,7 +75,11 @@ fun ProgramOrderPopup(
     onDismiss: () -> Unit,
 ) {
     var localEntries by remember(entries) { mutableStateOf(entries) }
-    LaunchedEffect(entries) { localEntries = entries }
+    LaunchedEffect(entries) {
+        if (localEntries.map { it.id } != entries.map { it.id }) {
+            localEntries = entries
+        }
+    }
 
     val listState = rememberLazyListState()
     var draggingId by remember { mutableStateOf<String?>(null) }
@@ -84,10 +88,10 @@ fun ProgramOrderPopup(
     val rowHeightDp = 56.dp
     val spacingDp = 6.dp
     val density = LocalDensity.current
+    val stepPx = with(density) { (rowHeightDp + spacingDp).toPx() }
     val edgeZonePx = with(density) { 64.dp.toPx() }
-    val maxAutoScrollPxPerFrame = with(density) { 11.dp.toPx() }
+    val maxAutoScrollPxPerFrame = with(density) { 10.dp.toPx() }
 
-    // Scroll to active score when the popup opens so the user sees their current position immediately.
     LaunchedEffect(activeScoreId) {
         val idx = localEntries.indexOfFirst { it.id == activeScoreId }
         if (idx > 2) {
@@ -95,40 +99,32 @@ fun ProgramOrderPopup(
         }
     }
 
-    fun trySwapWithNeighbor(draggedKey: String) {
+    fun applyDragDelta(draggedKey: String, deltaY: Float) {
         val currentIdx = localEntries.indexOfFirst { it.id == draggedKey }
         if (currentIdx < 0) return
-
-        val visibleItems = listState.layoutInfo.visibleItemsInfo
-        val draggedInfo = visibleItems.firstOrNull { it.key == draggedKey } ?: return
-        val draggedCenterY = draggedInfo.offset + draggedInfo.size * 0.5f + dragOffsetY
-
-        // Find any visible neighbor whose midpoint the dragged item has crossed.
-        val targetInfo = visibleItems.firstOrNull { candidate ->
-            if (candidate.key == draggedKey) return@firstOrNull false
-            val candidateIdx = candidate.index
-            val candidateCenterY = candidate.offset + candidate.size * 0.5f
-            (candidateIdx > currentIdx && draggedCenterY > candidateCenterY) ||
-                (candidateIdx < currentIdx && draggedCenterY < candidateCenterY)
-        } ?: return
-
-        val targetIdx = targetInfo.index
-        if (targetIdx !in localEntries.indices || targetIdx == currentIdx) return
-
-        val offsetDelta = targetInfo.offset - draggedInfo.offset
-        localEntries = ScoreOrderManager.moveItem(localEntries, currentIdx, targetIdx)
-        // Compensate dragOffsetY by the slot jump so the item stays pinned under the user's finger.
-        dragOffsetY -= offsetDelta.toFloat()
+        val step = ScoreOrderManager.resolveDragStep(
+            items = localEntries,
+            currentIndex = currentIdx,
+            proposedOffsetY = dragOffsetY + deltaY,
+            stepPx = stepPx,
+        )
+        localEntries = step.items
+        dragOffsetY = step.offsetY
     }
 
-    // Smooth auto-scroll when dragging near the top or bottom edge of the list.
+    // Smooth auto-scroll only when dragging near edges and more items exist in that direction.
     LaunchedEffect(draggingId) {
         val key = draggingId ?: return@LaunchedEffect
         while (draggingId == key) {
             withFrameNanos { }
+            val currentIdx = localEntries.indexOfFirst { it.id == key }
+            if (currentIdx < 0) break
+
             val scrollDelta = computeEdgeScrollDelta(
                 listState = listState,
                 draggedKey = key,
+                currentIndex = currentIdx,
+                lastIndex = localEntries.lastIndex,
                 dragOffsetY = dragOffsetY,
                 edgeZonePx = edgeZonePx,
                 maxSpeedPx = maxAutoScrollPxPerFrame,
@@ -136,9 +132,7 @@ fun ProgramOrderPopup(
             if (scrollDelta != 0f) {
                 val consumed = listState.scrollBy(scrollDelta)
                 if (consumed != 0f) {
-                    // Keep the dragged row visually anchored under the pointer as the list scrolls beneath it.
-                    dragOffsetY += consumed
-                    trySwapWithNeighbor(key)
+                    applyDragDelta(key, consumed)
                 }
             }
         }
@@ -277,8 +271,7 @@ fun ProgramOrderPopup(
                                                 onDrag = { change, dragAmount ->
                                                     change.consume()
                                                     if (draggingId != entry.id) return@detectDragGestures
-                                                    dragOffsetY += dragAmount.y
-                                                    trySwapWithNeighbor(entry.id)
+                                                    applyDragDelta(entry.id, dragAmount.y)
                                                 },
                                                 onDragEnd = {
                                                     if (draggingId == entry.id) {
@@ -314,6 +307,8 @@ fun ProgramOrderPopup(
 private fun computeEdgeScrollDelta(
     listState: LazyListState,
     draggedKey: String,
+    currentIndex: Int,
+    lastIndex: Int,
     dragOffsetY: Float,
     edgeZonePx: Float,
     maxSpeedPx: Float,
@@ -326,12 +321,12 @@ private fun computeEdgeScrollDelta(
     val viewportEnd = layoutInfo.viewportEndOffset.toFloat()
 
     return when {
-        top < viewportStart + edgeZonePx && listState.canScrollBackward -> {
-            val intensity = ((viewportStart + edgeZonePx - top) / edgeZonePx).coerceIn(0.15f, 1.2f)
+        currentIndex > 0 && top < viewportStart + edgeZonePx && listState.canScrollBackward -> {
+            val intensity = ((viewportStart + edgeZonePx - top) / edgeZonePx).coerceIn(0.2f, 1.0f)
             -maxSpeedPx * intensity
         }
-        bottom > viewportEnd - edgeZonePx && listState.canScrollForward -> {
-            val intensity = ((bottom - (viewportEnd - edgeZonePx)) / edgeZonePx).coerceIn(0.15f, 1.2f)
+        currentIndex < lastIndex && bottom > viewportEnd - edgeZonePx && listState.canScrollForward -> {
+            val intensity = ((bottom - (viewportEnd - edgeZonePx)) / edgeZonePx).coerceIn(0.2f, 1.0f)
             maxSpeedPx * intensity
         }
         else -> 0f
