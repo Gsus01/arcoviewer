@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
@@ -893,6 +894,9 @@ private fun DriveFolderItemsContent(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     OfflineBadge(item.offlineStatus())
+                                    if (item.hasPendingSync) {
+                                        PendingSyncBadge()
+                                    }
                                     PermissionBadge(canEdit = item.canEdit)
                                     if (item.sizeBytes > 0L) {
                                         Text(
@@ -1138,6 +1142,20 @@ private fun OfflineBadge(status: OfflineStatus) {
         ) {
             Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(12.dp))
             Text(text, color = color, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
+private fun PendingSyncBadge() {
+    Surface(shape = RoundedCornerShape(10.dp), color = Color(0x33F59E0B)) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(Icons.Default.CloudUpload, contentDescription = null, tint = Color(0xFFFBBF24), modifier = Modifier.size(12.dp))
+            Text("Pendiente", color = Color(0xFFFBBF24), style = MaterialTheme.typography.labelSmall)
         }
     }
 }

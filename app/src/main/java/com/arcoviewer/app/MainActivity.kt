@@ -33,8 +33,11 @@ import com.arcoviewer.app.drive.DriveApiException
 import com.arcoviewer.app.drive.DriveAuthManager
 import com.arcoviewer.app.drive.DriveAuthOutcome
 import com.arcoviewer.app.drive.DriveRepository
+import com.arcoviewer.app.drive.DriveSyncEngine
+import com.arcoviewer.app.drive.DriveSyncWorker
 import com.arcoviewer.app.drive.OfflineStatus
 import com.arcoviewer.app.drive.PinLinkResult
+import com.arcoviewer.app.drive.SyncItemResult
 import com.arcoviewer.app.ink.DocumentUndoHistory
 import com.arcoviewer.app.ink.ScoreAnnotationView
 import com.arcoviewer.app.pdf.PdfDocumentController
@@ -43,6 +46,7 @@ import com.arcoviewer.app.storage.LocalBrowserItem
 import com.arcoviewer.app.storage.LocalFolderBrowser
 import com.arcoviewer.app.storage.ScoreOrderManager
 import com.arcoviewer.app.storage.StrokeStore
+import com.arcoviewer.app.ui.DriveSyncStatus
 import com.arcoviewer.app.ui.FolderCrumb
 import com.arcoviewer.app.ui.LibraryScreen
 import com.arcoviewer.app.ui.LibraryUiState
@@ -52,6 +56,7 @@ import com.arcoviewer.app.ui.ScoreViewerUiState
 import com.arcoviewer.app.ui.SettingsDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,11 +83,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var driveDao: DriveDao
     private lateinit var driveAuth: DriveAuthManager
     private lateinit var driveRepository: DriveRepository
+    private lateinit var driveSyncEngine: DriveSyncEngine
 
     private var controller: PdfDocumentController? = null
     private var annotationViewRef: ScoreAnnotationView? = null
     private val inFlightPages = mutableSetOf<Int>()
-    private val saveJobs = mutableMapOf<Int, Job>()
+    private val saveJobs = mutableMapOf<String, Job>()
+    private var driveSyncDebounceJob: Job? = null
     private var folderItemsJob: Job? = null
     private val history = DocumentUndoHistory<List<Stroke>>()
 
@@ -167,7 +174,8 @@ class MainActivity : ComponentActivity() {
         strokeStore = StrokeStore(this)
         driveAuth = DriveAuthManager(this)
         driveDao = ArcoDatabase.getInstance(this).driveDao()
-        driveRepository = DriveRepository(this, driveDao)
+        driveRepository = DriveRepository(this, driveDao, strokeStore = strokeStore)
+        driveSyncEngine = DriveSyncEngine(this, driveDao, strokeStore)
 
         val savedModeName = getPreferences(MODE_PRIVATE).getString(PREF_READING_MODE, ReadingMode.CONTINUOUS.name)
         val savedMode = ReadingMode.entries.firstOrNull { it.name == savedModeName } ?: ReadingMode.CONTINUOUS
@@ -185,7 +193,10 @@ class MainActivity : ComponentActivity() {
                         return
                     }
                     when (activeScreen) {
-                        AppScreen.VIEWER -> activeScreen = AppScreen.LIBRARY
+                        AppScreen.VIEWER -> {
+                            flushPendingDriveSyncIfNeeded()
+                            activeScreen = AppScreen.LIBRARY
+                        }
                         AppScreen.LIBRARY -> {
                             if (libraryState.folderStack.isNotEmpty()) {
                                 navigateUpFolder()
@@ -219,6 +230,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             if (driveAuth.authorize() is DriveAuthOutcome.Authorized) {
                 libraryState = libraryState.copy(isDriveConnected = true)
+                DriveSyncWorker.enqueue(this@MainActivity)
             }
         }
 
@@ -293,7 +305,10 @@ class MainActivity : ComponentActivity() {
                     AppScreen.VIEWER -> ScoreViewerScreen(
                         state = uiState,
                         onViewCreated = { annotationViewRef = it },
-                        onOpenLibrary = { activeScreen = AppScreen.LIBRARY },
+                        onOpenLibrary = {
+                            flushPendingDriveSyncIfNeeded()
+                            activeScreen = AppScreen.LIBRARY
+                        },
                         onOpenPdf = { openPdfLauncher.launch(arrayOf("application/pdf")) },
                         onPreviousPage = { goToPage(uiState.pageIndex - 1) },
                         onNextPage = { goToPage(uiState.pageIndex + 1) },
@@ -320,6 +335,11 @@ class MainActivity : ComponentActivity() {
                                 cropCommandSeq = uiState.cropCommandSeq + 1,
                                 cropCommandValue = nextCrop,
                             )
+                        },
+                        onSyncDriveNow = {
+                            uiState.driveFileId?.let { fileId ->
+                                syncDriveFileNow(fileId, interactiveAuth = true)
+                            }
                         },
                         onManualViewportAdjusted = {
                             if (uiState.cropFitted) {
@@ -771,6 +791,26 @@ class MainActivity : ComponentActivity() {
         runWithDriveAuth { token ->
             libraryState = libraryState.copy(statusMessage = null)
             try {
+                // Push pending annotation edits first so bidirectional sync never loses local changes.
+                val pending = driveDao.getPendingSyncItems()
+                var uploaded = 0
+                pending.forEachIndexed { idx, item ->
+                    libraryState = libraryState.copy(
+                        syncProgress = com.arcoviewer.app.drive.SyncProgress(
+                            currentName = "Subiendo ${item.name}",
+                            completed = idx,
+                            total = pending.size,
+                        ),
+                    )
+                    when (driveSyncEngine.syncItem(token, item.fileId)) {
+                        is SyncItemResult.SyncedPdf,
+                        is SyncItemResult.ConflictMergedPdf,
+                        is SyncItemResult.SyncedReadOnlyBackup,
+                        -> uploaded++
+                        else -> Unit
+                    }
+                }
+
                 val downloaded = driveRepository.syncFolderTreeOffline(
                     accessToken = token,
                     folderId = folderId,
@@ -779,10 +819,11 @@ class MainActivity : ComponentActivity() {
                 ) { progress ->
                     libraryState = libraryState.copy(syncProgress = progress)
                 }
-                val summary = if (downloaded == 0) {
-                    "Todo actualizado"
-                } else {
-                    "Sincronizadas ($downloaded descargadas)"
+                val summary = when {
+                    uploaded > 0 && downloaded > 0 -> "Sincronizadas ($uploaded subidas, $downloaded descargadas)"
+                    uploaded > 0 -> "Sincronizadas ($uploaded subidas)"
+                    downloaded > 0 -> "Sincronizadas ($downloaded descargadas)"
+                    else -> "Todo actualizado"
                 }
                 libraryState = libraryState.copy(syncProgress = null)
                 showLibraryInfo(summary)
@@ -862,22 +903,199 @@ class MainActivity : ComponentActivity() {
 
     private fun openDriveFileInViewer(item: DriveItemEntity, file: File, programEntryId: String?) {
         lifecycleScope.launch {
+            val latestItem = driveDao.getItem(item.fileId) ?: item
             val opened = withContext(Dispatchers.IO) {
                 runCatching {
                     PdfDocumentController.openFile(
                         file = file,
-                        title = cleanPdfTitle(item.name),
-                        documentId = "drive_${item.fileId}",
+                        title = cleanPdfTitle(latestItem.name),
+                        documentId = "drive_${latestItem.fileId}",
                     )
                 }
             }
             opened.onSuccess { doc ->
-                attachDocument(doc, driveCanEdit = item.canEdit, programEntryId = programEntryId)
+                attachDocument(
+                    newController = doc,
+                    driveFileId = latestItem.fileId,
+                    driveCanEdit = latestItem.canEdit,
+                    driveHasPendingSync = latestItem.hasPendingSync,
+                    programEntryId = programEntryId,
+                )
                 activeScreen = AppScreen.VIEWER
+                if (!latestItem.canEdit) {
+                    tryRestoreReadOnlyBackup(latestItem.fileId)
+                } else if (latestItem.hasPendingSync) {
+                    syncDriveFileNow(latestItem.fileId, interactiveAuth = false)
+                }
             }.onFailure { err ->
                 setLibraryError(err.message ?: "No se pudo renderizar el PDF descargado.")
             }
         }
+    }
+
+    private fun tryRestoreReadOnlyBackup(fileId: String) {
+        lifecycleScope.launch {
+            val auth = driveAuth.authorize() as? DriveAuthOutcome.Authorized ?: return@launch
+            val restored = driveSyncEngine.restoreReadOnlyBackupIfNeeded(auth.accessToken, fileId)
+            if (restored && uiState.driveFileId == fileId) {
+                val allStrokes = strokeStore.loadAllPages("drive_$fileId")
+                if (uiState.driveFileId == fileId && allStrokes.isNotEmpty()) {
+                    uiState = uiState.copy(
+                        strokesByPage = uiState.strokesByPage + allStrokes,
+                        driveSyncStatus = DriveSyncStatus.SYNCED,
+                        driveSyncMessage = "Anotaciones privadas restauradas",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun scheduleDebouncedDriveSync(fileId: String) {
+        driveSyncDebounceJob?.cancel()
+        driveSyncDebounceJob = lifecycleScope.launch {
+            delay(DRIVE_SYNC_DEBOUNCE_MS)
+            syncDriveFileNow(fileId, interactiveAuth = false)
+        }
+    }
+
+    private fun flushPendingDriveSyncIfNeeded() {
+        val fileId = uiState.driveFileId ?: return
+        if (uiState.driveSyncStatus == DriveSyncStatus.PENDING) {
+            driveSyncDebounceJob?.cancel()
+            syncDriveFileNow(fileId, interactiveAuth = false)
+        }
+    }
+
+    private fun syncDriveFileNow(fileId: String, interactiveAuth: Boolean) {
+        lifecycleScope.launch {
+            val docPrefix = "drive_${fileId}:"
+            val pendingSaves = saveJobs.filterKeys { it.startsWith(docPrefix) }.values.toList()
+            pendingSaves.forEach { it.join() }
+
+            if (uiState.driveFileId == fileId) {
+                uiState = uiState.copy(
+                    driveSyncStatus = DriveSyncStatus.SYNCING,
+                    driveSyncMessage = null,
+                )
+            }
+
+            when (val auth = driveAuth.authorize()) {
+                is DriveAuthOutcome.Authorized -> {
+                    libraryState = libraryState.copy(isDriveConnected = true)
+                    performDriveSyncWithToken(fileId, auth.accessToken)
+                }
+                is DriveAuthOutcome.NeedsConsent -> {
+                    if (interactiveAuth) {
+                        pendingDriveAction = { token -> performDriveSyncWithToken(fileId, token) }
+                        driveConsentLauncher.launch(IntentSenderRequest.Builder(auth.intentSender).build())
+                    } else if (uiState.driveFileId == fileId) {
+                        uiState = uiState.copy(
+                            driveSyncStatus = DriveSyncStatus.ERROR,
+                            driveSyncMessage = "Pulsa Subir para renovar permiso de Drive",
+                        )
+                    }
+                }
+                is DriveAuthOutcome.Failed -> {
+                    DriveSyncWorker.enqueue(this@MainActivity)
+                    if (uiState.driveFileId == fileId) {
+                        uiState = uiState.copy(
+                            driveSyncStatus = DriveSyncStatus.PENDING,
+                            driveSyncMessage = "Sin conexión · pendiente de subir",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun performDriveSyncWithToken(fileId: String, accessToken: String) {
+        val result = driveSyncEngine.syncItem(accessToken, fileId)
+        val refreshedItem = driveDao.getItem(fileId)
+        val stillPending = refreshedItem?.hasPendingSync == true
+
+        when (result) {
+            is SyncItemResult.SyncedPdf -> {
+                if (uiState.driveFileId == fileId) {
+                    uiState = uiState.copy(
+                        driveSyncStatus = if (stillPending) DriveSyncStatus.PENDING else DriveSyncStatus.SYNCED,
+                        driveSyncMessage = if (stillPending) null else "Guardado en Drive",
+                    )
+                }
+                if (stillPending) scheduleDebouncedDriveSync(fileId)
+            }
+            is SyncItemResult.ConflictMergedPdf -> {
+                if (uiState.driveFileId == fileId) {
+                    reloadCurrentDrivePdfBase(fileId)
+                    uiState = uiState.copy(
+                        driveSyncStatus = if (stillPending) DriveSyncStatus.PENDING else DriveSyncStatus.SYNCED,
+                        driveSyncMessage = "Actualizado y fusionado en Drive",
+                    )
+                }
+                if (stillPending) scheduleDebouncedDriveSync(fileId)
+            }
+            is SyncItemResult.SyncedReadOnlyBackup -> {
+                if (uiState.driveFileId == fileId) {
+                    uiState = uiState.copy(
+                        driveSyncStatus = if (stillPending) DriveSyncStatus.PENDING else DriveSyncStatus.SYNCED,
+                        driveSyncMessage = if (stillPending) null else "Copia privada guardada",
+                    )
+                }
+                if (stillPending) scheduleDebouncedDriveSync(fileId)
+            }
+            is SyncItemResult.Skipped -> {
+                if (uiState.driveFileId == fileId) {
+                    uiState = uiState.copy(driveSyncStatus = DriveSyncStatus.IDLE, driveSyncMessage = null)
+                }
+            }
+            is SyncItemResult.Failed -> {
+                if (result.isAuthError) {
+                    driveAuth.clearCachedToken()
+                    libraryState = libraryState.copy(isDriveConnected = false)
+                }
+                if (result.isTransientNetwork) {
+                    DriveSyncWorker.enqueue(this@MainActivity)
+                }
+                if (uiState.driveFileId == fileId) {
+                    uiState = uiState.copy(
+                        driveSyncStatus = if (result.isTransientNetwork) DriveSyncStatus.PENDING else DriveSyncStatus.ERROR,
+                        driveSyncMessage = result.message,
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun reloadCurrentDrivePdfBase(fileId: String) {
+        val currentDoc = controller ?: return
+        if (currentDoc.documentId != "drive_$fileId") return
+        val baseFile = driveRepository.localCacheFile(fileId)
+        if (!baseFile.exists()) return
+        val reopened = withContext(Dispatchers.IO) {
+            runCatching {
+                PdfDocumentController.openFile(
+                    file = baseFile,
+                    title = currentDoc.title,
+                    documentId = currentDoc.documentId,
+                )
+            }.getOrNull()
+        } ?: return
+
+        if (controller?.documentId != "drive_$fileId") {
+            reopened.close()
+            return
+        }
+        inFlightPages.clear()
+        controller?.close()
+        controller = reopened
+        val clampedPage = uiState.pageIndex.coerceIn(0, (reopened.pageCount - 1).coerceAtLeast(0))
+        uiState = uiState.copy(
+            pageIndex = clampedPage,
+            pageCount = reopened.pageCount,
+            pageDimensions = reopened.pageDimensions,
+            renderedPages = emptyMap(),
+        )
+        ensurePageLoaded(clampedPage)
+        ensurePageLoaded(clampedPage + 1)
     }
 
     private fun unpinDriveFolder(folder: PinnedFolderEntity) {
@@ -989,7 +1207,13 @@ class MainActivity : ComponentActivity() {
                 runCatching { PdfDocumentController.openUri(this@MainActivity, uri) }
             }
             result.onSuccess { opened ->
-                attachDocument(opened, driveCanEdit = null, programEntryId = programEntryId)
+                attachDocument(
+                    newController = opened,
+                    driveFileId = null,
+                    driveCanEdit = null,
+                    driveHasPendingSync = false,
+                    programEntryId = programEntryId,
+                )
                 activeScreen = AppScreen.VIEWER
             }.onFailure { err ->
                 setLibraryError(err.message ?: "No se pudo abrir el archivo PDF")
@@ -999,12 +1223,13 @@ class MainActivity : ComponentActivity() {
 
     private fun attachDocument(
         newController: PdfDocumentController,
+        driveFileId: String?,
         driveCanEdit: Boolean?,
+        driveHasPendingSync: Boolean,
         programEntryId: String?,
     ) {
+        flushPendingDriveSyncIfNeeded()
         inFlightPages.clear()
-        saveJobs.values.forEach { it.cancel() }
-        saveJobs.clear()
         history.clear()
         controller?.close()
         controller = newController
@@ -1013,7 +1238,10 @@ class MainActivity : ComponentActivity() {
         uiState = uiState.copy(
             documentId = newController.documentId,
             title = cleanPdfTitle(newController.title),
+            driveFileId = driveFileId,
             driveCanEdit = driveCanEdit,
+            driveSyncStatus = if (driveHasPendingSync) DriveSyncStatus.PENDING else DriveSyncStatus.IDLE,
+            driveSyncMessage = null,
             programFolderName = prog?.folderName,
             programEntries = prog?.entries.orEmpty(),
             activeProgramEntryId = programEntryId,
@@ -1129,9 +1357,35 @@ class MainActivity : ComponentActivity() {
     private fun persistPage(pageIndex: Int, strokes: List<Stroke>) {
         val doc = controller ?: return
         val docId = doc.documentId
-        saveJobs[pageIndex]?.cancel()
-        saveJobs[pageIndex] = lifecycleScope.launch {
-            strokeStore.savePage(docId, pageIndex, strokes)
+        val driveFileId = if (docId.startsWith("drive_")) docId.removePrefix("drive_") else null
+        if (driveFileId != null) {
+            DriveSyncEngine.notifyLocalEdit(driveFileId)
+            if (uiState.driveFileId == driveFileId) {
+                uiState = uiState.copy(
+                    driveSyncStatus = DriveSyncStatus.PENDING,
+                    driveSyncMessage = null,
+                )
+            }
+        }
+
+        val jobKey = "$docId:$pageIndex"
+        saveJobs[jobKey]?.cancel()
+        saveJobs[jobKey] = lifecycleScope.launch {
+            try {
+                strokeStore.savePage(docId, pageIndex, strokes)
+                if (driveFileId != null) {
+                    driveDao.markPendingSync(driveFileId, pending = true, error = null)
+                    DriveSyncWorker.enqueue(this@MainActivity)
+                }
+            } finally {
+                if (saveJobs[jobKey] == coroutineContext[Job]) {
+                    saveJobs.remove(jobKey)
+                }
+            }
+        }
+
+        if (driveFileId != null) {
+            scheduleDebouncedDriveSync(driveFileId)
         }
     }
 
@@ -1150,5 +1404,6 @@ class MainActivity : ComponentActivity() {
         private const val SCAN_STYLUS_BTN_1 = 104
         private const val SCAN_STYLUS_BTN_2 = 109
         private const val STYLUS_DEBOUNCE_MS = 250L
+        private const val DRIVE_SYNC_DEBOUNCE_MS = 2500L
     }
 }

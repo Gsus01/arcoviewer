@@ -59,6 +59,8 @@ data class DriveItemEntity(
     val localPath: String? = null,
     val localMd5: String? = null,
     val lastSyncedAtMs: Long = 0L,
+    val hasPendingSync: Boolean = false,
+    val lastSyncError: String? = null,
 ) {
     val isFolder: Boolean get() = mimeType == DriveSyncPlanner.MIME_FOLDER
     val isPdf: Boolean get() = mimeType == DriveSyncPlanner.MIME_PDF

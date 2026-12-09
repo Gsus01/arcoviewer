@@ -72,6 +72,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.play.services.auth)
     implementation(libs.reorderable)
+    implementation(libs.pdfbox.android)
+    implementation(libs.androidx.work.runtime)
 
     testImplementation(libs.junit)
 }

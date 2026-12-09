@@ -1,0 +1,280 @@
+package com.arcoviewer.app.pdf
+
+import android.graphics.Color
+import androidx.ink.brush.StockBrushes
+import androidx.ink.strokes.Stroke
+import androidx.ink.strokes.StrokeInput
+import com.tom_roush.pdfbox.cos.COSArray
+import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSFloat
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDResources
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.graphics.blend.BlendMode
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColor
+import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB
+import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationMarkup
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceDictionary
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAppearanceStream
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDBorderStyleDictionary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import kotlin.math.hypot
+
+/**
+ * Injects ArcoViewer Ink strokes as standard PDF /Ink annotations complete with /AP appearance streams
+ * so Google Drive Web, Drive Android, Adobe Acrobat, and iPad readers all render them identically,
+ * while preserving annotations made by other musicians.
+ */
+object PdfInkExporter {
+    private const val ANNOTATION_NAME_PREFIX = "arcoviewer_"
+    private const val MIN_POINT_DIST_PT = 0.6f
+
+    /**
+     * Removes only ArcoViewer-created annotations from [sourcePdf] and writes the cleaned base PDF to [destPdf].
+     * Returns true if any ArcoViewer annotations were found and stripped.
+     */
+    suspend fun stripArcoViewerAnnotations(sourcePdf: File, destPdf: File): Boolean = withContext(Dispatchers.IO) {
+        val tmp = File(destPdf.parentFile, "${destPdf.name}.strip.tmp")
+        var strippedAny = false
+        try {
+            PDDocument.load(sourcePdf).use { doc ->
+                for (page in doc.pages) {
+                    val annotations = page.annotations
+                    val iterator = annotations.iterator()
+                    while (iterator.hasNext()) {
+                        val annot = iterator.next()
+                        val name = annot.annotationName.orEmpty()
+                        if (name.startsWith(ANNOTATION_NAME_PREFIX)) {
+                            iterator.remove()
+                            strippedAny = true
+                        }
+                    }
+                }
+                if (strippedAny || sourcePdf.absolutePath != destPdf.absolutePath) {
+                    doc.save(tmp)
+                }
+            }
+            if (tmp.exists()) {
+                if (destPdf.exists()) destPdf.delete()
+                tmp.renameTo(destPdf)
+            }
+            strippedAny
+        } catch (t: Throwable) {
+            if (tmp.exists()) tmp.delete()
+            throw t
+        }
+    }
+
+    /**
+     * Produces [destPdf] from [basePdf] with all [strokesByPage] embedded as standard PDF /Ink annotations.
+     * Existing non-ArcoViewer annotations on [basePdf] are left untouched.
+     */
+    suspend fun exportWithStrokes(
+        basePdf: File,
+        destPdf: File,
+        strokesByPage: Map<Int, List<Stroke>>,
+    ) = withContext(Dispatchers.IO) {
+        val tmp = File(destPdf.parentFile, "${destPdf.name}.export.tmp")
+        try {
+            PDDocument.load(basePdf).use { doc ->
+                val pageCount = doc.numberOfPages
+                for (pageIndex in 0 until pageCount) {
+                    val page = doc.getPage(pageIndex)
+                    val annotations = page.annotations
+
+                    // Replace only previous ArcoViewer annotations so other musicians' markings remain intact.
+                    annotations.removeAll { it.annotationName.orEmpty().startsWith(ANNOTATION_NAME_PREFIX) }
+
+                    val pageStrokes = strokesByPage[pageIndex].orEmpty()
+                    if (pageStrokes.isEmpty()) continue
+
+                    pageStrokes.forEachIndexed { strokeIdx, stroke ->
+                        buildInkAnnotation(doc, page, stroke, pageIndex, strokeIdx)?.let { annot ->
+                            annotations.add(annot)
+                        }
+                    }
+                }
+                doc.save(tmp)
+            }
+            if (destPdf.exists()) destPdf.delete()
+            tmp.renameTo(destPdf)
+        } catch (t: Throwable) {
+            if (tmp.exists()) tmp.delete()
+            throw t
+        }
+    }
+
+    private fun buildInkAnnotation(
+        doc: PDDocument,
+        page: PDPage,
+        stroke: Stroke,
+        pageIndex: Int,
+        strokeIndex: Int,
+    ): PDAnnotationMarkup? {
+        val count = stroke.inputs.size
+        if (count <= 0) return null
+
+        val box = page.cropBox ?: page.mediaBox ?: return null
+        val rotation = page.rotation
+        val rawPoints = ArrayList<PdfPoint>(count)
+        val scratch = StrokeInput()
+
+        var lastPt: PdfPoint? = null
+        for (i in 0 until count) {
+            stroke.inputs.populate(i, scratch)
+            val pt = PdfCoordinateConverter.canonicalToPdfPoint(
+                canonicalX = scratch.x,
+                canonicalY = scratch.y,
+                boxLowerLeftX = box.lowerLeftX,
+                boxLowerLeftY = box.lowerLeftY,
+                boxWidth = box.width,
+                boxHeight = box.height,
+                rotationDegrees = rotation,
+            )
+            val prev = lastPt
+            if (prev == null || i == count - 1 || hypot(pt.x - prev.x, pt.y - prev.y) >= MIN_POINT_DIST_PT) {
+                rawPoints.add(pt)
+                lastPt = pt
+            }
+        }
+        if (rawPoints.isEmpty()) return null
+
+        val isHighlighter = stroke.brush.family == StockBrushes.highlighter()
+        val lineWidth = PdfCoordinateConverter.canonicalSizeToPdfPoints(
+            canonicalSize = stroke.brush.size,
+            boxWidth = box.width,
+            boxHeight = box.height,
+            rotationDegrees = rotation,
+        )
+        val argb = stroke.brush.colorIntArgb
+        val r = Color.red(argb) / 255f
+        val g = Color.green(argb) / 255f
+        val b = Color.blue(argb) / 255f
+        val alpha = if (isHighlighter) {
+            (Color.alpha(argb) / 255f).coerceIn(0.25f, 0.55f)
+        } else {
+            (Color.alpha(argb) / 255f).coerceIn(0.1f, 1.0f)
+        }
+
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (pt in rawPoints) {
+            if (pt.x < minX) minX = pt.x
+            if (pt.x > maxX) maxX = pt.x
+            if (pt.y < minY) minY = pt.y
+            if (pt.y > maxY) maxY = pt.y
+        }
+        val pad = lineWidth + 2f
+        val rect = PDRectangle(
+            minX - pad,
+            minY - pad,
+            (maxX - minX) + pad * 2f,
+            (maxY - minY) + pad * 2f,
+        )
+
+        val dict = COSDictionary().apply {
+            setItem(COSName.TYPE, COSName.ANNOT)
+            setItem(COSName.SUBTYPE, COSName.getPDFName("Ink"))
+        }
+        val annot = PDAnnotationMarkup(dict)
+        annot.rectangle = rect
+        annot.annotationName = "${ANNOTATION_NAME_PREFIX}p${pageIndex}_s${strokeIndex}"
+        annot.isPrinted = true
+        annot.color = PDColor(floatArrayOf(r, g, b), PDDeviceRGB.INSTANCE)
+        annot.constantOpacity = alpha
+        annot.borderStyle = PDBorderStyleDictionary().apply {
+            width = lineWidth
+            style = PDBorderStyleDictionary.STYLE_SOLID
+        }
+
+        // Standard PDF /InkList: array of stroke coordinate arrays [ [x0, y0, x1, y1, ...] ].
+        val pathArray = COSArray()
+        for (pt in rawPoints) {
+            pathArray.add(COSFloat(pt.x))
+            pathArray.add(COSFloat(pt.y))
+        }
+        val inkList = COSArray().apply { add(pathArray) }
+        annot.cosObject.setItem(COSName.getPDFName("InkList"), inkList)
+
+        // Build explicit /AP /N appearance stream so Google Drive Web & Android PdfRenderer display strokes accurately.
+        val appearance = buildAppearanceStream(
+            doc = doc,
+            rect = rect,
+            points = rawPoints,
+            r = r,
+            g = g,
+            b = b,
+            alpha = alpha,
+            lineWidth = lineWidth,
+            useMultiply = isHighlighter,
+        )
+        annot.appearance = PDAppearanceDictionary().apply {
+            setNormalAppearance(appearance)
+        }
+        return annot
+    }
+
+    private fun buildAppearanceStream(
+        doc: PDDocument,
+        rect: PDRectangle,
+        points: List<PdfPoint>,
+        r: Float,
+        g: Float,
+        b: Float,
+        alpha: Float,
+        lineWidth: Float,
+        useMultiply: Boolean,
+    ): PDAppearanceStream {
+        val stream = PDAppearanceStream(doc)
+        stream.bBox = PDRectangle(0f, 0f, rect.width, rect.height)
+
+        val gs = PDExtendedGraphicsState().apply {
+            strokingAlphaConstant = alpha
+            nonStrokingAlphaConstant = alpha
+            if (useMultiply) {
+                blendMode = BlendMode.MULTIPLY
+            }
+        }
+        val resources = PDResources()
+        val gsName = resources.add(gs)
+        stream.resources = resources
+
+        val sb = StringBuilder(points.size * 20 + 96)
+        sb.append("q\n")
+        sb.append("/").append(gsName.name).append(" gs\n")
+        // Round line cap (1 J) and round line join (1 j) give smooth calligraphic / musical strokes.
+        sb.append("1 J 1 j\n")
+        sb.append(fmt(lineWidth)).append(" w\n")
+        sb.append(fmt(r)).append(' ').append(fmt(g)).append(' ').append(fmt(b)).append(" RG\n")
+
+        val ox = rect.lowerLeftX
+        val oy = rect.lowerLeftY
+        val first = points.first()
+        sb.append(fmt(first.x - ox)).append(' ').append(fmt(first.y - oy)).append(" m\n")
+        if (points.size == 1) {
+            // Tiny segment so round cap renders a clean dot (e.g., staccato mark).
+            sb.append(fmt(first.x - ox + 0.35f)).append(' ').append(fmt(first.y - oy)).append(" l\n")
+        } else {
+            for (i in 1 until points.size) {
+                val p = points[i]
+                sb.append(fmt(p.x - ox)).append(' ').append(fmt(p.y - oy)).append(" l\n")
+            }
+        }
+        sb.append("S\nQ\n")
+
+        stream.cosObject.createOutputStream().use { out ->
+            out.write(sb.toString().toByteArray(Charsets.US_ASCII))
+        }
+        return stream
+    }
+
+    private fun fmt(v: Float): String = String.format(Locale.US, "%.2f", v)
+}

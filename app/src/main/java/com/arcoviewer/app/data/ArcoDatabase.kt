@@ -15,7 +15,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FavoriteFolderEntity::class,
         FolderScoreOrderEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class ArcoDatabase : RoomDatabase() {
@@ -57,6 +57,13 @@ abstract class ArcoDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `drive_items` ADD COLUMN `hasPendingSync` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `drive_items` ADD COLUMN `lastSyncError` TEXT")
+            }
+        }
+
         @Volatile
         private var instance: ArcoDatabase? = null
 
@@ -67,7 +74,7 @@ abstract class ArcoDatabase : RoomDatabase() {
                     ArcoDatabase::class.java,
                     "arcoviewer.db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

@@ -24,10 +24,88 @@ import java.io.FileOutputStream
  */
 class StrokeStore(private val context: Context) {
 
+    private fun docDir(documentId: String): File = File(context.filesDir, "annotations/$documentId")
+
     private fun pageFile(documentId: String, pageIndex: Int): File {
-        val dir = File(context.filesDir, "annotations/$documentId")
+        val dir = docDir(documentId)
         if (!dir.exists()) dir.mkdirs()
         return File(dir, "page_$pageIndex.arco")
+    }
+
+    suspend fun loadAllPages(documentId: String): Map<Int, List<Stroke>> = withContext(Dispatchers.IO) {
+        val dir = docDir(documentId)
+        val files = dir.listFiles { f -> f.isFile && f.name.startsWith("page_") && f.name.endsWith(".arco") }
+            ?: return@withContext emptyMap()
+        val result = mutableMapOf<Int, List<Stroke>>()
+        for (file in files) {
+            val idx = file.name.removePrefix("page_").removeSuffix(".arco").toIntOrNull() ?: continue
+            val strokes = loadPage(documentId, idx)
+            if (strokes.isNotEmpty()) {
+                result[idx] = strokes
+            }
+        }
+        result
+    }
+
+    suspend fun hasAnyLocalStrokes(documentId: String): Boolean = withContext(Dispatchers.IO) {
+        val dir = docDir(documentId)
+        dir.listFiles { f -> f.isFile && f.name.startsWith("page_") && f.name.endsWith(".arco") && f.length() > 0L }
+            ?.isNotEmpty() == true
+    }
+
+    /**
+     * Packs all page `.arco` files of a document into a single compact binary blob for appDataFolder backup.
+     */
+    suspend fun exportDocumentBundle(documentId: String): ByteArray = withContext(Dispatchers.IO) {
+        val dir = docDir(documentId)
+        val pageFiles = dir.listFiles { f -> f.isFile && f.name.startsWith("page_") && f.name.endsWith(".arco") }
+            ?.mapNotNull { file ->
+                val idx = file.name.removePrefix("page_").removeSuffix(".arco").toIntOrNull()
+                if (idx != null && file.length() > 0L) idx to file else null
+            }
+            ?.sortedBy { it.first }
+            .orEmpty()
+
+        val baos = ByteArrayOutputStream()
+        DataOutputStream(baos).use { out ->
+            out.writeInt(BUNDLE_MAGIC)
+            out.writeInt(FORMAT_VERSION)
+            out.writeInt(pageFiles.size)
+            for ((idx, file) in pageFiles) {
+                val bytes = file.readBytes()
+                out.writeInt(idx)
+                out.writeInt(bytes.size)
+                out.write(bytes)
+            }
+        }
+        baos.toByteArray()
+    }
+
+    suspend fun importDocumentBundle(documentId: String, bundleBytes: ByteArray): Boolean = withContext(Dispatchers.IO) {
+        if (bundleBytes.isEmpty()) return@withContext false
+        runCatching {
+            DataInputStream(ByteArrayInputStream(bundleBytes)).use { input ->
+                val magic = input.readInt()
+                val version = input.readInt()
+                if (magic != BUNDLE_MAGIC || version != FORMAT_VERSION) return@use false
+
+                val pageCount = input.readInt().coerceIn(0, 2000)
+                val dir = docDir(documentId).apply { mkdirs() }
+                for (i in 0 until pageCount) {
+                    val pageIndex = input.readInt()
+                    val len = input.readInt()
+                    if (len <= 0 || len > 10_000_000) continue
+                    val bytes = ByteArray(len)
+                    input.readFully(bytes)
+                    val target = File(dir, "page_$pageIndex.arco")
+                    val tmp = File(dir, "${target.name}.tmp")
+                    FileOutputStream(tmp).use { it.write(bytes) }
+                    if (target.exists()) target.delete()
+                    tmp.renameTo(target)
+                }
+                true
+            }
+        }.getOrDefault(false)
     }
 
     suspend fun loadPage(documentId: String, pageIndex: Int): List<Stroke> = withContext(Dispatchers.IO) {
@@ -103,6 +181,7 @@ class StrokeStore(private val context: Context) {
 
     companion object {
         private const val MAGIC = 0x4152434F // "ARCO"
+        private const val BUNDLE_MAGIC = 0x41524342 // "ARCB"
         private const val FORMAT_VERSION = 1
     }
 }
