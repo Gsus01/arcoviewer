@@ -30,6 +30,9 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoFixNormal
 import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FitScreen
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -77,10 +81,21 @@ import com.arcoviewer.app.pdf.PageDimensions
 import com.arcoviewer.app.pdf.ReadingMode
 import com.arcoviewer.app.pdf.RenderedPage
 
+enum class DriveSyncStatus {
+    IDLE,
+    PENDING,
+    SYNCING,
+    SYNCED,
+    ERROR,
+}
+
 data class ScoreViewerUiState(
     val documentId: String = "",
     val title: String = "",
+    val driveFileId: String? = null,
     val driveCanEdit: Boolean? = null,
+    val driveSyncStatus: DriveSyncStatus = DriveSyncStatus.IDLE,
+    val driveSyncMessage: String? = null,
     val programFolderName: String? = null,
     val programEntries: List<ProgramScoreEntry> = emptyList(),
     val activeProgramEntryId: String? = null,
@@ -123,6 +138,7 @@ fun ScoreViewerScreen(
     onRequestPage: (Int) -> Unit,
     onToggleToolbar: () -> Unit,
     onToggleAutoCrop: () -> Unit,
+    onSyncDriveNow: () -> Unit,
     onManualViewportAdjusted: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
@@ -236,11 +252,14 @@ fun ScoreViewerScreen(
             TopScoreBar(
                 title = state.title,
                 driveCanEdit = state.driveCanEdit,
+                driveSyncStatus = state.driveSyncStatus,
+                driveSyncMessage = state.driveSyncMessage,
                 cropFitted = state.cropFitted,
                 onBackToLibrary = {
                     activePopover = ActivePopover.NONE
                     onOpenLibrary()
                 },
+                onSyncDriveNow = onSyncDriveNow,
                 onToggleAutoCrop = onToggleAutoCrop,
                 onOpenSettings = {
                     activePopover = ActivePopover.NONE
@@ -588,8 +607,11 @@ private fun ProgramNavCapsule(
 private fun TopScoreBar(
     title: String,
     driveCanEdit: Boolean?,
+    driveSyncStatus: DriveSyncStatus,
+    driveSyncMessage: String?,
     cropFitted: Boolean,
     onBackToLibrary: () -> Unit,
+    onSyncDriveNow: () -> Unit,
     onToggleAutoCrop: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -621,14 +643,33 @@ private fun TopScoreBar(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (driveCanEdit != null) {
+                    val subtitle = when {
+                        driveSyncStatus == DriveSyncStatus.ERROR && !driveSyncMessage.isNullOrBlank() ->
+                            driveSyncMessage
+                        !driveSyncMessage.isNullOrBlank() && driveSyncStatus == DriveSyncStatus.SYNCED ->
+                            driveSyncMessage
+                        driveCanEdit -> "Drive · Editable"
+                        else -> "Drive · Solo lectura"
+                    }
+                    val subtitleColor = when (driveSyncStatus) {
+                        DriveSyncStatus.ERROR -> Color(0xFFFCA5A5)
+                        DriveSyncStatus.SYNCED -> Color(0xFF4ADE80)
+                        else -> if (driveCanEdit) Color(0xFF93C5FD) else Color(0xFFA1A1AA)
+                    }
                     Text(
-                        text = if (driveCanEdit) "Drive · Editable" else "Drive · Solo lectura",
-                        color = if (driveCanEdit) Color(0xFF93C5FD) else Color(0xFFA1A1AA),
+                        text = subtitle,
+                        color = subtitleColor,
                         style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+            if (driveCanEdit != null) {
+                DriveSyncStatusIndicator(
+                    status = driveSyncStatus,
+                    onRetry = onSyncDriveNow,
+                )
             }
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -662,6 +703,71 @@ private fun TopScoreBar(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun DriveSyncStatusIndicator(
+    status: DriveSyncStatus,
+    onRetry: () -> Unit,
+) {
+    val tint = when (status) {
+        DriveSyncStatus.SYNCED -> Color(0xFF4ADE80)
+        DriveSyncStatus.PENDING, DriveSyncStatus.SYNCING -> Color(0xFFF59E0B)
+        DriveSyncStatus.ERROR -> Color(0xFFFCA5A5)
+        DriveSyncStatus.IDLE -> Color(0xFFA1A1AA)
+    }
+    val label = when (status) {
+        DriveSyncStatus.SYNCED -> "Guardado"
+        DriveSyncStatus.SYNCING -> "Guardando..."
+        DriveSyncStatus.PENDING -> "Pendiente"
+        DriveSyncStatus.ERROR -> "Reintentar"
+        DriveSyncStatus.IDLE -> "Al día"
+    }
+    val icon = when (status) {
+        DriveSyncStatus.SYNCED, DriveSyncStatus.IDLE -> Icons.Default.CloudDone
+        DriveSyncStatus.ERROR -> Icons.Default.CloudOff
+        else -> Icons.Default.CloudUpload
+    }
+
+    val content: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier.padding(horizontal = if (status == DriveSyncStatus.ERROR) 12.dp else 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (status == DriveSyncStatus.SYNCING) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = tint,
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = tint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(
+                text = label,
+                color = tint,
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
+    }
+
+    if (status == DriveSyncStatus.ERROR) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0x33EF4444),
+            modifier = Modifier.clickable(onClick = onRetry),
+        ) {
+            content()
+        }
+    } else {
+        content()
     }
 }
 

@@ -46,6 +46,28 @@ interface DriveDao {
     @Query("UPDATE drive_items SET localPath = :localPath, localMd5 = :localMd5, lastSyncedAtMs = :syncedAtMs WHERE fileId = :fileId")
     suspend fun updateLocalCache(fileId: String, localPath: String?, localMd5: String?, syncedAtMs: Long)
 
+    @Query("UPDATE drive_items SET hasPendingSync = :pending, lastSyncError = :error WHERE fileId = :fileId")
+    suspend fun markPendingSync(fileId: String, pending: Boolean, error: String? = null)
+
+    @Query(
+        "UPDATE drive_items SET md5Checksum = :md5Checksum, localMd5 = :md5Checksum, " +
+            "headRevisionId = :headRevisionId, modifiedTime = :modifiedTime, sizeBytes = :sizeBytes, " +
+            "lastSyncedAtMs = :syncedAtMs, hasPendingSync = :hasPendingSync, lastSyncError = NULL " +
+            "WHERE fileId = :fileId",
+    )
+    suspend fun updateAfterUpload(
+        fileId: String,
+        md5Checksum: String?,
+        headRevisionId: String?,
+        modifiedTime: String?,
+        sizeBytes: Long,
+        syncedAtMs: Long,
+        hasPendingSync: Boolean,
+    )
+
+    @Query("SELECT * FROM drive_items WHERE hasPendingSync = 1")
+    suspend fun getPendingSyncItems(): List<DriveItemEntity>
+
     @Query("DELETE FROM drive_items WHERE parentId = :parentId AND fileId NOT IN (:keepIds)")
     suspend fun deleteRemovedItemsInFolder(parentId: String, keepIds: List<String>)
 

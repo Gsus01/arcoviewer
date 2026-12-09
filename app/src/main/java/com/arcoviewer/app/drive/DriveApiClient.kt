@@ -5,9 +5,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -51,6 +58,16 @@ private data class DriveFileListResponse(
     val files: List<DriveFileDto> = emptyList(),
 )
 
+@Serializable
+private data class DriveIdResponse(
+    val id: String,
+)
+
+@Serializable
+private data class AppDataFileListResponse(
+    val files: List<DriveIdResponse> = emptyList(),
+)
+
 /**
  * Lightweight Google Drive REST API v3 client using OkHttp + kotlinx.serialization.
  */
@@ -58,6 +75,7 @@ class DriveApiClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
         .build(),
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -159,6 +177,108 @@ class DriveApiClient(
         }
     }
 
+    suspend fun uploadPdfContent(
+        accessToken: String,
+        fileId: String,
+        pdfFile: File,
+        resourceKey: String? = null,
+    ): DriveFileDto = withContext(Dispatchers.IO) {
+        val url = "$UPLOAD_URL/files/$fileId".toHttpUrl().newBuilder()
+            .addQueryParameter("uploadType", "media")
+            .addQueryParameter("supportsAllDrives", "true")
+            .addQueryParameter("fields", FILE_FIELDS)
+            .build()
+
+        val body = pdfFile.asRequestBody("application/pdf".toMediaType())
+        val builder = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .patch(body)
+        if (!resourceKey.isNullOrBlank()) {
+            builder.header("X-Goog-Drive-Resource-Keys", "$fileId/$resourceKey")
+        }
+        executeJson(builder.build()) { resp -> json.decodeFromString<DriveFileDto>(resp) }
+    }
+
+    suspend fun findAppDataFileId(
+        accessToken: String,
+        fileName: String,
+    ): String? = withContext(Dispatchers.IO) {
+        val escaped = fileName.replace("'", "\\'")
+        val url = "$BASE_URL/files".toHttpUrl().newBuilder()
+            .addQueryParameter("spaces", "appDataFolder")
+            .addQueryParameter("q", "name = '$escaped' and trashed = false")
+            .addQueryParameter("fields", "files(id)")
+            .addQueryParameter("pageSize", "1")
+            .build()
+
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .build()
+        executeJson(req) { resp -> json.decodeFromString<AppDataFileListResponse>(resp).files.firstOrNull()?.id }
+    }
+
+    suspend fun uploadAppDataBytes(
+        accessToken: String,
+        fileName: String,
+        existingFileId: String?,
+        bytes: ByteArray,
+    ): String = withContext(Dispatchers.IO) {
+        val octetStream = "application/octet-stream".toMediaType()
+        if (!existingFileId.isNullOrBlank()) {
+            val url = "$UPLOAD_URL/files/$existingFileId".toHttpUrl().newBuilder()
+                .addQueryParameter("uploadType", "media")
+                .addQueryParameter("fields", "id")
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $accessToken")
+                .patch(bytes.toRequestBody(octetStream))
+                .build()
+            executeJson(req) { resp -> json.decodeFromString<DriveIdResponse>(resp).id }
+        } else {
+            val url = "$UPLOAD_URL/files".toHttpUrl().newBuilder()
+                .addQueryParameter("uploadType", "multipart")
+                .addQueryParameter("fields", "id")
+                .build()
+            val metadataJson = buildJsonObject {
+                put("name", fileName)
+                putJsonArray("parents") { add(kotlinx.serialization.json.JsonPrimitive("appDataFolder")) }
+            }.toString()
+            val multipart = MultipartBody.Builder()
+                .setType("multipart/related".toMediaType())
+                .addPart(metadataJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .addPart(bytes.toRequestBody(octetStream))
+                .build()
+            val req = Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $accessToken")
+                .post(multipart)
+                .build()
+            executeJson(req) { resp -> json.decodeFromString<DriveIdResponse>(resp).id }
+        }
+    }
+
+    suspend fun downloadAppDataBytes(
+        accessToken: String,
+        fileId: String,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val url = "$BASE_URL/files/$fileId".toHttpUrl().newBuilder()
+            .addQueryParameter("alt", "media")
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .build()
+        httpClient.newCall(req).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw DriveApiException(response.code, parseErrorMessage(response.code, response.body.string()))
+            }
+            response.body.bytes()
+        }
+    }
+
     private fun buildRequest(
         url: String,
         accessToken: String,
@@ -210,6 +330,7 @@ class DriveApiClient(
 
     companion object {
         private const val BASE_URL = "https://www.googleapis.com/drive/v3"
+        private const val UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3"
         private const val FILE_FIELDS =
             "id,name,mimeType,md5Checksum,headRevisionId,modifiedTime,size,capabilities(canEdit),shortcutDetails(targetId,targetMimeType)"
     }

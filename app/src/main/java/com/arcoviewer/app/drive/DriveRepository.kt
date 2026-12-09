@@ -4,6 +4,8 @@ import android.content.Context
 import com.arcoviewer.app.data.DriveDao
 import com.arcoviewer.app.data.DriveItemEntity
 import com.arcoviewer.app.data.PinnedFolderEntity
+import com.arcoviewer.app.pdf.PdfInkExporter
+import com.arcoviewer.app.storage.StrokeStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -27,6 +29,7 @@ class DriveRepository(
     context: Context,
     private val dao: DriveDao,
     private val api: DriveApiClient = DriveApiClient(),
+    private val strokeStore: StrokeStore = StrokeStore(context),
 ) {
     private val cacheDir = File(context.filesDir, "drive_cache").apply { mkdirs() }
 
@@ -60,7 +63,8 @@ class DriveRepository(
 
         if (meta.mimeType == DriveSyncPlanner.MIME_PDF) {
             val dest = localCacheFile(meta.id)
-            api.downloadFile(accessToken, meta.id, dest, parsed.resourceKey)
+            downloadPdfForCache(accessToken, meta.id, dest, parsed.resourceKey)
+            val prev = dao.getItem(meta.id)
             val entity = DriveItemEntity(
                 fileId = meta.id,
                 parentId = DIRECT_PDF_PARENT,
@@ -75,6 +79,8 @@ class DriveRepository(
                 localPath = dest.absolutePath,
                 localMd5 = meta.md5Checksum,
                 lastSyncedAtMs = now,
+                hasPendingSync = prev?.hasPendingSync ?: false,
+                lastSyncError = prev?.lastSyncError,
             )
             dao.upsertItems(listOf(entity))
             return PinLinkResult.DirectPdf(entity, dest)
@@ -111,6 +117,8 @@ class DriveRepository(
                 localPath = if (stillOnDisk) prev.localPath else null,
                 localMd5 = if (stillOnDisk) prev.localMd5 else null,
                 lastSyncedAtMs = now,
+                hasPendingSync = prev?.hasPendingSync ?: false,
+                lastSyncError = prev?.lastSyncError,
             )
         }
 
@@ -146,7 +154,7 @@ class DriveRepository(
         }
 
         val dest = localCacheFile(item.fileId)
-        api.downloadFile(accessToken, item.fileId, dest)
+        downloadPdfForCache(accessToken, item.fileId, dest)
         dao.updateLocalCache(
             fileId = item.fileId,
             localPath = dest.absolutePath,
@@ -154,6 +162,19 @@ class DriveRepository(
             syncedAtMs = System.currentTimeMillis(),
         )
         return dest
+    }
+
+    private suspend fun downloadPdfForCache(
+        accessToken: String,
+        fileId: String,
+        dest: File,
+        resourceKey: String? = null,
+    ) {
+        api.downloadFile(accessToken, fileId, dest, resourceKey)
+        // Strip our own PDF annotations when live local strokes exist so they are never double-rendered.
+        if (strokeStore.hasAnyLocalStrokes("drive_$fileId")) {
+            PdfInkExporter.stripArcoViewerAnnotations(dest, dest)
+        }
     }
 
     /**
@@ -193,7 +214,7 @@ class DriveRepository(
         pdfsToDownload.forEachIndexed { idx, item ->
             onProgress(SyncProgress(currentName = item.name, completed = idx, total = total))
             val dest = localCacheFile(item.fileId)
-            api.downloadFile(accessToken, item.fileId, dest)
+            downloadPdfForCache(accessToken, item.fileId, dest)
             dao.updateLocalCache(
                 fileId = item.fileId,
                 localPath = dest.absolutePath,
