@@ -317,65 +317,66 @@ private fun LibraryTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (showBack) {
-                IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Subir carpeta",
                         tint = Color(0xFFF4F4F5),
+                        modifier = Modifier.size(26.dp),
                     )
                 }
             }
             Text(
                 text = title,
                 color = Color(0xFFF4F4F5),
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = if (isDriveConnected) Color(0x2222C55E) else Color(0x33F59E0B),
                 modifier = Modifier.clickable(onClick = onConnectDrive),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Icon(
                         imageVector = if (isDriveConnected) Icons.Default.CloudDone else Icons.Default.Cloud,
                         contentDescription = null,
                         tint = if (isDriveConnected) Color(0xFF4ADE80) else Color(0xFFF59E0B),
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                     Text(
                         text = if (isDriveConnected) "Drive" else "Conectar",
                         color = if (isDriveConnected) Color(0xFF4ADE80) else Color(0xFFF59E0B),
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelLarge,
                     )
                 }
             }
 
             Box {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = Color(0xFF27272A),
                     modifier = Modifier.clickable { addMenuExpanded = true },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFFF4F4F5), modifier = Modifier.size(18.dp))
-                        Text("Añadir", color = Color(0xFFF4F4F5), style = MaterialTheme.typography.labelMedium)
+                        Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFFF4F4F5), modifier = Modifier.size(22.dp))
+                        Text("Añadir", color = Color(0xFFF4F4F5), style = MaterialTheme.typography.labelLarge)
                     }
                 }
                 DropdownMenu(
@@ -409,8 +410,8 @@ private fun LibraryTopBar(
                 }
             }
 
-            IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.Settings, contentDescription = "Ajustes", tint = Color(0xFFE4E4E7))
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(44.dp)) {
+                Icon(Icons.Default.Settings, contentDescription = "Ajustes", tint = Color(0xFFE4E4E7), modifier = Modifier.size(26.dp))
             }
         }
     }
@@ -471,58 +472,58 @@ private fun FolderActionStrip(
             }
             if (canReorderScores) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = Color(0xFF27272A),
                     modifier = Modifier.clickable(onClick = onOpenOrderPopup),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                             contentDescription = "Ordenar programa",
                             tint = Color(0xFFE4E4E7),
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                         Text(
                             text = "Orden",
                             color = Color(0xFFE4E4E7),
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelLarge,
                         )
                     }
                 }
             }
             if (showDriveActions) {
-                IconButton(onClick = onRefresh, enabled = !isBusy, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onRefresh, enabled = !isBusy, modifier = Modifier.size(42.dp)) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = "Refrescar carpeta",
                         tint = if (!isBusy) Color(0xFFE4E4E7) else Color(0xFF52525B),
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = if (!isBusy) Color(0x33F59E0B) else Color(0xFF27272A),
                     modifier = Modifier.clickable(enabled = !isBusy, onClick = onSyncOffline),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Default.CloudDownload,
                             contentDescription = "Sincronizar offline",
                             tint = if (!isBusy) Color(0xFFF59E0B) else Color(0xFF71717A),
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                         Text(
                             text = "Offline",
                             color = if (!isBusy) Color(0xFFF59E0B) else Color(0xFF71717A),
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelLarge,
                         )
                     }
                 }

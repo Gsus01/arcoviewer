@@ -158,7 +158,7 @@ fun ProgramOrderPopup(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(56.dp)
+                                    .height(62.dp)
                                     .border(
                                         width = if (isDragging || isActive) 1.dp else 0.dp,
                                         color = if (isDragging || isActive) Color(0x77F59E0B) else Color.Transparent,
@@ -171,13 +171,13 @@ fun ProgramOrderPopup(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 12.dp, end = 4.dp),
+                                        .padding(start = 14.dp, end = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(26.dp)
+                                            .size(30.dp)
                                             .clip(CircleShape)
                                             .background(if (isActive) Color(0xFFF59E0B) else Color(0xFF32323A)),
                                         contentAlignment = Alignment.Center,
@@ -185,7 +185,7 @@ fun ProgramOrderPopup(
                                         Text(
                                             text = "${index + 1}",
                                             color = if (isActive) Color(0xFF141416) else Color(0xFFD4D4D8),
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.Bold,
                                         )
                                     }
@@ -193,7 +193,7 @@ fun ProgramOrderPopup(
                                     Text(
                                         text = entry.title,
                                         color = if (isActive) Color(0xFFFDE68A) else Color(0xFFF4F4F5),
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
@@ -203,7 +203,7 @@ fun ProgramOrderPopup(
                                     IconButton(
                                         onClick = {},
                                         modifier = Modifier
-                                            .size(44.dp)
+                                            .size(48.dp)
                                             .draggableHandle(
                                                 onDragStarted = { isCurrentlyDragging = true },
                                                 onDragStopped = {
@@ -216,7 +216,7 @@ fun ProgramOrderPopup(
                                             imageVector = Icons.Default.DragHandle,
                                             contentDescription = "Arrastrar para reordenar",
                                             tint = if (isDragging) Color(0xFFF59E0B) else Color(0xFF71717A),
-                                            modifier = Modifier.size(22.dp),
+                                            modifier = Modifier.size(26.dp),
                                         )
                                     }
                                 }

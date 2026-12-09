@@ -192,15 +192,15 @@ fun ScoreViewerScreen(
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(12.dp),
-            shape = RoundedCornerShape(12.dp),
+                .padding(14.dp),
+            shape = RoundedCornerShape(14.dp),
             color = Color(0x88141416),
         ) {
             Text(
                 text = "${state.pageIndex + 1} / ${state.pageCount}",
                 color = Color(0xFFE4E4E7),
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             )
         }
 
@@ -426,25 +426,25 @@ private fun CollapsedToolPill(
         InkTool.ERASER -> Icons.Default.AutoFixNormal
     }
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(24.dp),
         color = Color(0xAA18181B),
         modifier = Modifier.clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
                 imageVector = activeIcon,
                 contentDescription = "Mostrar controles",
                 tint = Color(0xFFF59E0B),
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(22.dp),
             )
             if (toolState.tool != InkTool.ERASER) {
                 Box(
                     modifier = Modifier
-                        .size(12.dp)
+                        .size(16.dp)
                         .clip(CircleShape)
                         .background(Color(toolState.activeColorArgb or 0xFF000000.toInt()))
                         .border(1.dp, Color(0x88FFFFFF), CircleShape),
@@ -454,7 +454,7 @@ private fun CollapsedToolPill(
                 imageVector = Icons.Default.Tune,
                 contentDescription = "Abrir barra",
                 tint = Color(0xFFD4D4D8),
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
     }
@@ -525,59 +525,59 @@ private fun ProgramNavCapsule(
     onOpenProgramPopup: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(26.dp),
         color = Color(0xE818181B),
         tonalElevation = 6.dp,
-        modifier = Modifier.border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(22.dp)),
+        modifier = Modifier.border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(26.dp)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton(
                 onClick = onPrevious,
                 enabled = canPrevious,
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(46.dp),
             ) {
                 Icon(
                     imageVector = Icons.Default.SkipPrevious,
                     contentDescription = "Archivo anterior",
                     tint = if (canPrevious) Color(0xFFF4F4F5) else Color(0xFF52525B),
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(28.dp),
                 )
             }
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable(onClick = onOpenProgramPopup)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                     contentDescription = "Lista de archivos",
                     tint = Color(0xFFF59E0B),
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(22.dp),
                 )
                 Text(
                     text = "$currentNumber / $totalCount",
                     color = Color(0xFFF4F4F5),
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Medium,
                 )
             }
             IconButton(
                 onClick = onNext,
                 enabled = canNext,
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(46.dp),
             ) {
                 Icon(
                     imageVector = Icons.Default.SkipNext,
                     contentDescription = "Archivo siguiente",
                     tint = if (canNext) Color(0xFFF4F4F5) else Color(0xFF52525B),
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(28.dp),
                 )
             }
         }
@@ -600,22 +600,23 @@ private fun TopScoreBar(
         Row(
             modifier = Modifier
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            IconButton(onClick = onBackToLibrary, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onBackToLibrary, modifier = Modifier.size(44.dp)) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Volver a la biblioteca",
                     tint = Color(0xFFF4F4F5),
+                    modifier = Modifier.size(26.dp),
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     color = Color(0xFFF4F4F5),
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -623,41 +624,41 @@ private fun TopScoreBar(
                     Text(
                         text = if (driveCanEdit) "Drive · Editable" else "Drive · Solo lectura",
                         color = if (driveCanEdit) Color(0xFF93C5FD) else Color(0xFFA1A1AA),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(18.dp),
                 color = if (cropFitted) Color(0x33F59E0B) else Color(0x333F3F46),
                 modifier = Modifier.clickable(onClick = onToggleAutoCrop),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Default.FitScreen,
                         contentDescription = "Ajustar a la pantalla",
                         tint = if (cropFitted) Color(0xFFF59E0B) else Color(0xFFD4D4D8),
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                     Text(
                         text = "Ajustar",
                         color = if (cropFitted) Color(0xFFF59E0B) else Color(0xFFD4D4D8),
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelLarge,
                     )
                 }
             }
-            IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(44.dp)) {
                 Icon(
                     imageVector = Icons.Default.Settings,
                     contentDescription = "Ajustes",
                     tint = Color(0xFFE4E4E7),
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(26.dp),
                 )
             }
         }
@@ -693,14 +694,14 @@ private fun InkToolbar(
     val previewDotDp = (5f + normalizedSize * 12f).dp
 
     Surface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(26.dp),
         color = Color(0xEB18181B),
         tonalElevation = 6.dp,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ToolToggleIcon(
                 icon = Icons.Default.Edit,
@@ -734,7 +735,7 @@ private fun InkToolbar(
             // Custom color picker trigger.
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
                     .background(
                         if (isCustomColor && toolState.tool != InkTool.ERASER) {
@@ -758,7 +759,7 @@ private fun InkToolbar(
                         imageVector = Icons.Default.Palette,
                         contentDescription = "Selector de color",
                         tint = Color(0xFFE4E4E7),
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -767,7 +768,7 @@ private fun InkToolbar(
             if (toolState.tool != InkTool.ERASER) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(42.dp)
                         .clip(CircleShape)
                         .background(if (activePopover == ActivePopover.SIZE) Color(0x33F59E0B) else Color(0xFF27272A))
                         .border(
@@ -789,25 +790,28 @@ private fun InkToolbar(
 
             ToolbarDivider()
 
-            IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(42.dp)) {
                 Icon(
                     Icons.AutoMirrored.Filled.Undo,
                     contentDescription = "Deshacer",
                     tint = if (canUndo) Color(0xFFF4F4F5) else Color(0xFF52525B),
+                    modifier = Modifier.size(24.dp),
                 )
             }
-            IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(42.dp)) {
                 Icon(
                     Icons.AutoMirrored.Filled.Redo,
                     contentDescription = "Rehacer",
                     tint = if (canRedo) Color(0xFFF4F4F5) else Color(0xFF52525B),
+                    modifier = Modifier.size(24.dp),
                 )
             }
-            IconButton(onClick = onClearPage, enabled = hasStrokes, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onClearPage, enabled = hasStrokes, modifier = Modifier.size(42.dp)) {
                 Icon(
                     Icons.Default.DeleteSweep,
                     contentDescription = "Borrar página",
                     tint = if (hasStrokes) Color(0xFFF87171) else Color(0xFF52525B),
+                    modifier = Modifier.size(24.dp),
                 )
             }
 
@@ -1002,7 +1006,7 @@ private fun ToolToggleIcon(
 ) {
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(44.dp)
             .clip(CircleShape)
             .background(if (selected) Color(0x33F59E0B) else Color.Transparent)
             .clickable(onClick = onClick),
@@ -1012,7 +1016,7 @@ private fun ToolToggleIcon(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = if (selected) Color(0xFFF59E0B) else Color(0xFFE4E4E7),
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(24.dp),
         )
     }
 }
@@ -1025,7 +1029,7 @@ private fun ColorDot(
 ) {
     Box(
         modifier = Modifier
-            .size(28.dp)
+            .size(34.dp)
             .clip(CircleShape)
             .border(
                 width = if (selected) 2.5.dp else 1.dp,
@@ -1044,7 +1048,7 @@ private fun ToolbarDivider() {
     Box(
         modifier = Modifier
             .padding(horizontal = 2.dp)
-            .size(width = 1.dp, height = 22.dp)
+            .size(width = 1.dp, height = 28.dp)
             .background(Color(0xFF3F3F46)),
     )
 }

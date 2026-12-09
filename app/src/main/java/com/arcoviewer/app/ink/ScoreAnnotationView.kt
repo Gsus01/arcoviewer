@@ -211,6 +211,8 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                // In "Ajustar" mode, zoom is locked so accidental pinches never disturb the fitted view.
+                if (cropAxisLocked) return false
                 scroller.forceFinished(true)
                 isScaling = true
                 prevFocusX = detector.focusX
@@ -219,6 +221,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             }
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
+                if (cropAxisLocked) return false
                 val oldZoom = zoomScale
                 val newZoom = (zoomScale * detector.scaleFactor).coerceIn(
                     CoordinateMapper.MIN_ZOOM,
@@ -721,11 +724,13 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
                         if (dragMovedEnough) {
                             if (readingMode == ReadingMode.SINGLE_PAGE) {
-                                panX += dx
-                                panY += dy
-                                onManualViewportAdjusted?.invoke()
+                                // In "Ajustar" mode on single page, keep the fitted page fixed; free drag when unlocked.
+                                if (!cropAxisLocked) {
+                                    panX += dx
+                                    panY += dy
+                                }
                             } else {
-                                // When crop fit is active in continuous mode, lock horizontal drag for clean vertical rail scrolling.
+                                // In "Ajustar" mode on continuous scroll, allow vertical rail scrolling only.
                                 if (!cropAxisLocked) {
                                     panX += dx
                                 }
