@@ -3,6 +3,7 @@ package com.arcoviewer.app
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -92,25 +93,64 @@ class MainActivity : ComponentActivity() {
         if (hasFocus) configureImmersiveMode()
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        // Support Bluetooth page-turn pedals (AirTurn, PageFlip, Donner) and volume keys.
-        return when (keyCode) {
-            KeyEvent.KEYCODE_PAGE_DOWN,
-            KeyEvent.KEYCODE_DPAD_RIGHT,
-            KeyEvent.KEYCODE_DPAD_DOWN,
-            KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                goToPage(uiState.pageIndex + 1)
-                true
-            }
-            KeyEvent.KEYCODE_PAGE_UP,
-            KeyEvent.KEYCODE_DPAD_LEFT,
-            KeyEvent.KEYCODE_DPAD_UP,
-            KeyEvent.KEYCODE_VOLUME_UP -> {
-                goToPage(uiState.pageIndex - 1)
-                true
-            }
-            else -> super.onKeyDown(keyCode, event)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val deviceName = event.device?.name.orEmpty()
+        val isStylusKey = event.keyCode == KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY ||
+            event.keyCode == KeyEvent.KEYCODE_STYLUS_BUTTON_SECONDARY ||
+            event.keyCode == KeyEvent.KEYCODE_STYLUS_BUTTON_TERTIARY ||
+            event.keyCode == KeyEvent.KEYCODE_STYLUS_BUTTON_TAIL ||
+            deviceName.contains("Pen", ignoreCase = true) ||
+            deviceName.contains("Stylus", ignoreCase = true)
+
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            Log.d(
+                "ArcoStylus",
+                "key=${KeyEvent.keyCodeToString(event.keyCode)} scan=${event.scanCode} repeat=${event.repeatCount} dev=$deviceName",
+            )
         }
+
+        if (isStylusKey) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY,
+                    KeyEvent.KEYCODE_PAGE_UP,
+                    KeyEvent.KEYCODE_F19,
+                    KeyEvent.KEYCODE_BUTTON_1 -> {
+                        uiState = uiState.copy(toolState = uiState.toolState.toggleEraser())
+                        return true
+                    }
+                    KeyEvent.KEYCODE_STYLUS_BUTTON_SECONDARY,
+                    KeyEvent.KEYCODE_PAGE_DOWN,
+                    KeyEvent.KEYCODE_F20,
+                    KeyEvent.KEYCODE_BUTTON_2 -> {
+                        uiState = uiState.copy(toolState = uiState.toolState.togglePenHighlighter())
+                        return true
+                    }
+                }
+            }
+            return true
+        }
+
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            // Support Bluetooth page-turn pedals (AirTurn, PageFlip, Donner) and volume keys.
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_PAGE_DOWN,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    goToPage(uiState.pageIndex + 1)
+                    return true
+                }
+                KeyEvent.KEYCODE_PAGE_UP,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    goToPage(uiState.pageIndex - 1)
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun configureImmersiveMode() {

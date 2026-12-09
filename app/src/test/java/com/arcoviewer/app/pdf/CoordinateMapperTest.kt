@@ -44,4 +44,28 @@ class CoordinateMapperTest {
         assertEquals(500f, transform.pageToViewX(500f), 0.01f)
         assertEquals(1000f, transform.pageToViewY(500f), 0.01f)
     }
+
+    @Test
+    fun allowsZoomingOutSmallerThanFullPage() {
+        val full = CoordinateMapper.computePageTransform(
+            viewWidth = 1000f,
+            viewHeight = 1414f,
+            bitmapWidth = 1000,
+            bitmapHeight = 1414,
+            cropRect = CropRect.FULL,
+            zoomScale = 1f,
+        )
+        val zoomedOut = CoordinateMapper.computePageTransform(
+            viewWidth = 1000f,
+            viewHeight = 1414f,
+            bitmapWidth = 1000,
+            bitmapHeight = 1414,
+            cropRect = CropRect.FULL,
+            zoomScale = 0.5f,
+        )
+
+        assertEquals(full.scale * 0.5f, zoomedOut.scale, 0.001f)
+        assertEquals(500f, zoomedOut.pageToViewX(500f), 0.01f)
+        assertEquals(707f, zoomedOut.pageToViewY(707f), 0.01f)
+    }
 }

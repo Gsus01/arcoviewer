@@ -38,6 +38,8 @@ data class PageTransform(
 
 object CoordinateMapper {
     const val CANONICAL_PAGE_WIDTH = 1000f
+    const val MIN_ZOOM = 0.4f
+    const val MAX_ZOOM = 4.0f
 
     fun canonicalPageHeight(bitmapWidth: Int, bitmapHeight: Int): Float {
         if (bitmapWidth <= 0 || bitmapHeight <= 0) return CANONICAL_PAGE_WIDTH * 1.414f
@@ -67,7 +69,7 @@ object CoordinateMapper {
         val cropW = pageW * cropRect.width
         val cropH = pageH * cropRect.height
         val baseScale = min(viewWidth / cropW, viewHeight / cropH)
-        val clampedZoom = zoomScale.coerceIn(1f, 4f)
+        val clampedZoom = zoomScale.coerceIn(MIN_ZOOM, MAX_ZOOM)
         val scale = baseScale * clampedZoom
 
         // Center the cropped region in the viewport before applying user pan.

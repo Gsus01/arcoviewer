@@ -102,12 +102,14 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             canvas.drawRect(destRect, pageShadowPaint)
             canvas.drawBitmap(bmp, null, destRect, bitmapPaint)
 
-            // Draw finalized dry ink strokes in canonical page space mapped through pageToViewMatrix.
+            // CanvasStrokeRenderer expects the canvas to already carry stroke-to-view transform;
+            // pageToViewMatrix is also passed so Ink picks the right LOD/antialiasing scale.
+            canvas.save()
+            canvas.concat(pageToViewMatrix)
             for (stroke in finishedStrokes) {
-                canvas.save()
                 strokeRenderer.draw(canvas, stroke, pageToViewMatrix)
-                canvas.restore()
             }
+            canvas.restore()
 
             if (isErasing && eraserCursorViewX >= 0f && eraserCursorViewY >= 0f) {
                 val radiusPx = ERASER_RADIUS_PAGE * pageTransform.scale
@@ -137,17 +139,15 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 val oldScale = zoomScale
-                val newScale = (zoomScale * detector.scaleFactor).coerceIn(1f, 4f)
+                val newScale = (zoomScale * detector.scaleFactor).coerceIn(
+                    CoordinateMapper.MIN_ZOOM,
+                    CoordinateMapper.MAX_ZOOM,
+                )
                 if (newScale != oldScale) {
                     val ratio = newScale / oldScale
                     panX = (panX - (detector.focusX - width * 0.5f)) * ratio + (detector.focusX - width * 0.5f)
                     panY = (panY - (detector.focusY - height * 0.5f)) * ratio + (detector.focusY - height * 0.5f)
                     zoomScale = newScale
-                    if (zoomScale <= 1.01f) {
-                        zoomScale = 1f
-                        panX = 0f
-                        panY = 0f
-                    }
                     recomputeTransform()
                 }
                 return true
@@ -174,7 +174,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (zoomScale > 1.05f) {
+                if (abs(zoomScale - 1f) > 0.05f) {
                     resetZoom()
                 } else {
                     zoomScale = 2f
@@ -212,16 +212,22 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     }
 
     fun setPage(bitmap: Bitmap?, cropRect: CropRect, strokes: List<Stroke>, resetViewport: Boolean) {
-        cancelActiveInk()
-        pageBitmap = bitmap
-        autoCropRect = cropRect
-        finishedStrokes = strokes
-        if (resetViewport) {
-            zoomScale = 1f
-            panX = 0f
-            panY = 0f
+        val pageChanged = pageBitmap !== bitmap || autoCropRect != cropRect || resetViewport
+        if (pageChanged) {
+            cancelActiveInk()
+            pageBitmap = bitmap
+            autoCropRect = cropRect
+            if (resetViewport) {
+                zoomScale = 1f
+                panX = 0f
+                panY = 0f
+            }
+            finishedStrokes = strokes
+            recomputeTransform()
+        } else if (finishedStrokes !== strokes) {
+            finishedStrokes = strokes
+            dryLayerView.invalidate()
         }
-        recomputeTransform()
     }
 
     fun setStrokes(strokes: List<Stroke>) {
@@ -277,7 +283,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         val pointerIndex = event.actionIndex
         val toolType = event.getToolType(pointerIndex)
         val isStylusEvent = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
-        val shouldDraw = isStylusEvent || (toolState.allowFingerDrawing && event.pointerCount == 1 && zoomScale <= 1.01f)
+        val shouldDraw = isStylusEvent || (toolState.allowFingerDrawing && event.pointerCount == 1 && !isScaling)
 
         // If a stylus is actively drawing/erasing, ignore palm/finger events completely.
         if (activeStrokeId != null || isErasing) {
