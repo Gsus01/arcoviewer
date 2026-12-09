@@ -87,6 +87,8 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     private var eraserCursorViewY: Float = -1f
 
     private var isScaling: Boolean = false
+    private var prevFocusX: Float = 0f
+    private var prevFocusY: Float = 0f
     private var fingerDragActive: Boolean = false
     private var dragMovedEnough: Boolean = false
     private var lastFingerX: Float = 0f
@@ -212,6 +214,8 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
                 scroller.forceFinished(true)
                 isScaling = true
+                prevFocusX = detector.focusX
+                prevFocusY = detector.focusY
                 return true
             }
 
@@ -221,21 +225,26 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                     CoordinateMapper.MIN_ZOOM,
                     CoordinateMapper.MAX_ZOOM,
                 )
-                if (newZoom != oldZoom) {
-                    val ratio = newZoom / oldZoom
-                    panX = (panX - (detector.focusX - width * 0.5f)) * ratio + (detector.focusX - width * 0.5f)
-                    if (readingMode == ReadingMode.SINGLE_PAGE) {
-                        panY = (panY - (detector.focusY - height * 0.5f)) * ratio + (detector.focusY - height * 0.5f)
-                    } else {
-                        val docFocusY = docScrollY + detector.focusY
-                        val newScroll = docFocusY * ratio - detector.focusY
-                        zoomScale = newZoom
-                        docScrollY = newScroll.coerceIn(0f, maxContinuousScroll())
-                    }
+                val focusDx = detector.focusX - prevFocusX
+                val focusDy = detector.focusY - prevFocusY
+                prevFocusX = detector.focusX
+                prevFocusY = detector.focusY
+
+                val ratio = if (oldZoom > 0f) newZoom / oldZoom else 1f
+                // Keep the content under the two-finger midpoint anchored while zooming and panning simultaneously.
+                panX = (panX - (detector.focusX - width * 0.5f)) * ratio + (detector.focusX - width * 0.5f) + focusDx
+                if (readingMode == ReadingMode.SINGLE_PAGE) {
+                    panY = (panY - (detector.focusY - height * 0.5f)) * ratio + (detector.focusY - height * 0.5f) + focusDy
                     zoomScale = newZoom
-                    onManualViewportAdjusted?.invoke()
-                    dryLayerView.invalidate()
+                } else {
+                    val docFocusY = docScrollY + detector.focusY
+                    val newScroll = docFocusY * ratio - detector.focusY - focusDy
+                    zoomScale = newZoom
+                    docScrollY = newScroll.coerceIn(0f, maxContinuousScroll())
+                    updateReportedVisiblePage()
                 }
+                onManualViewportAdjusted?.invoke()
+                dryLayerView.invalidate()
                 return true
             }
 
@@ -679,6 +688,18 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
                     fingerDragActive = false
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    // Seamlessly hand off to the remaining finger when lifting one finger after a pinch.
+                    if (event.pointerCount == 2) {
+                        val remainingIndex = if (event.actionIndex == 0) 1 else 0
+                        lastFingerX = event.getX(remainingIndex)
+                        lastFingerY = event.getY(remainingIndex)
+                        fingerDragActive = true
+                        dragMovedEnough = true
+                    } else {
+                        fingerDragActive = false
+                    }
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (fingerDragActive && event.pointerCount == 1) {
