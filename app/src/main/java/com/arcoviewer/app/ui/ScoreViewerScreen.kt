@@ -34,7 +34,6 @@ import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
@@ -234,52 +233,20 @@ fun ScoreViewerScreen(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth(),
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                TopScoreBar(
-                    title = state.title,
-                    driveCanEdit = state.driveCanEdit,
-                    cropFitted = state.cropFitted,
-                    hasProgram = hasMultiScoreProgram,
-                    onBackToLibrary = {
-                        activePopover = ActivePopover.NONE
-                        onOpenLibrary()
-                    },
-                    onOpenProgramPopup = {
-                        activePopover = ActivePopover.NONE
-                        programPopupOpen = true
-                    },
-                    onToggleAutoCrop = onToggleAutoCrop,
-                    onOpenSettings = {
-                        activePopover = ActivePopover.NONE
-                        onOpenSettings()
-                    },
-                )
-
-                if (hasMultiScoreProgram) {
-                    Spacer(Modifier.height(10.dp))
-                    ProgramNavCapsule(
-                        currentNumber = activeProgramIdx + 1,
-                        totalCount = state.programEntries.size,
-                        canPrevious = activeProgramIdx > 0,
-                        canNext = activeProgramIdx < state.programEntries.lastIndex,
-                        onPrevious = {
-                            activePopover = ActivePopover.NONE
-                            onPreviousScore()
-                        },
-                        onNext = {
-                            activePopover = ActivePopover.NONE
-                            onNextScore()
-                        },
-                        onOpenProgramPopup = {
-                            activePopover = ActivePopover.NONE
-                            programPopupOpen = true
-                        },
-                    )
-                }
-            }
+            TopScoreBar(
+                title = state.title,
+                driveCanEdit = state.driveCanEdit,
+                cropFitted = state.cropFitted,
+                onBackToLibrary = {
+                    activePopover = ActivePopover.NONE
+                    onOpenLibrary()
+                },
+                onToggleAutoCrop = onToggleAutoCrop,
+                onOpenSettings = {
+                    activePopover = ActivePopover.NONE
+                    onOpenSettings()
+                },
+            )
         }
 
         AnimatedVisibility(
@@ -310,6 +277,27 @@ fun ScoreViewerScreen(
                     )
                 }
 
+                AnimatedVisibility(visible = hasMultiScoreProgram && activePopover == ActivePopover.NONE) {
+                    ProgramNavCapsule(
+                        currentNumber = activeProgramIdx + 1,
+                        totalCount = state.programEntries.size,
+                        canPrevious = activeProgramIdx > 0,
+                        canNext = activeProgramIdx < state.programEntries.lastIndex,
+                        onPrevious = {
+                            activePopover = ActivePopover.NONE
+                            onPreviousScore()
+                        },
+                        onNext = {
+                            activePopover = ActivePopover.NONE
+                            onNextScore()
+                        },
+                        onOpenProgramPopup = {
+                            activePopover = ActivePopover.NONE
+                            programPopupOpen = true
+                        },
+                    )
+                }
+
                 Spacer(Modifier.height(8.dp))
 
                 InkToolbar(
@@ -333,10 +321,6 @@ fun ScoreViewerScreen(
                     onUndo = onUndo,
                     onRedo = onRedo,
                     onClearPage = onClearCurrentPage,
-                    onHideToolbar = {
-                        activePopover = ActivePopover.NONE
-                        onToggleToolbar()
-                    },
                 )
             }
         }
@@ -605,9 +589,7 @@ private fun TopScoreBar(
     title: String,
     driveCanEdit: Boolean?,
     cropFitted: Boolean,
-    hasProgram: Boolean,
     onBackToLibrary: () -> Unit,
-    onOpenProgramPopup: () -> Unit,
     onToggleAutoCrop: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -629,32 +611,14 @@ private fun TopScoreBar(
                     tint = Color(0xFFF4F4F5),
                 )
             }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(enabled = hasProgram, onClick = onOpenProgramPopup),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = title,
-                        color = Color(0xFFF4F4F5),
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (hasProgram) {
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = "Lista de archivos",
-                            tint = Color(0xFFA1A1AA),
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = Color(0xFFF4F4F5),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 if (driveCanEdit != null) {
                     Text(
                         text = if (driveCanEdit) "Drive · Editable" else "Drive · Solo lectura",
@@ -713,7 +677,6 @@ private fun InkToolbar(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onClearPage: () -> Unit,
-    onHideToolbar: () -> Unit,
 ) {
     val isHighlighter = toolState.tool == InkTool.HIGHLIGHTER
     val quickColors = if (isHighlighter) InkToolState.HIGHLIGHTER_QUICK_COLORS else InkToolState.PEN_QUICK_COLORS
@@ -856,14 +819,6 @@ private fun InkToolbar(
                 selected = toolState.allowFingerDrawing,
                 onClick = { onToolStateChange(toolState.copy(allowFingerDrawing = !toolState.allowFingerDrawing)) },
             )
-            IconButton(onClick = onHideToolbar, modifier = Modifier.size(32.dp)) {
-                Icon(
-                    imageVector = Icons.Default.KeyboardArrowDown,
-                    contentDescription = "Ocultar barra",
-                    tint = Color(0xFFA1A1AA),
-                    modifier = Modifier.size(20.dp),
-                )
-            }
         }
     }
 }
