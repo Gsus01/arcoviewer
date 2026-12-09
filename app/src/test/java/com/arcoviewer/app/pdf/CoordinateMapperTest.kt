@@ -109,5 +109,6 @@ class CoordinateMapperTest {
         assertEquals(1400f, slots[0].bottomDocY, 0.01f)
         assertEquals(1400f + CoordinateMapper.CONTINUOUS_PAGE_GAP, slots[1].topDocY, 0.01f)
         assertEquals(2900f + CoordinateMapper.CONTINUOUS_PAGE_GAP, slots[1].bottomDocY, 0.01f)
+        assertEquals(-700f, CoordinateMapper.minContinuousScrollY(2000f), 0.01f)
     }
 }

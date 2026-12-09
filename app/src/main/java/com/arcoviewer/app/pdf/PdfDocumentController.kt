@@ -93,12 +93,15 @@ class PdfDocumentController private constructor(
             return PdfDocumentController(docId, title, pfd, renderer, dims)
         }
 
-        fun openFile(file: File, title: String = file.nameWithoutExtension): PdfDocumentController {
+        fun openFile(
+            file: File,
+            title: String = file.nameWithoutExtension,
+            documentId: String = sha256Short(file.absolutePath),
+        ): PdfDocumentController {
             val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
             val renderer = PdfRenderer(pfd)
             val dims = readAllPageDimensions(renderer)
-            val docId = sha256Short(file.absolutePath)
-            return PdfDocumentController(docId, title, pfd, renderer, dims)
+            return PdfDocumentController(documentId, title, pfd, renderer, dims)
         }
 
         private fun readAllPageDimensions(renderer: PdfRenderer): List<PageDimensions> {
