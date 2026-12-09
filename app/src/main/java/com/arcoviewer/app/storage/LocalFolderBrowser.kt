@@ -51,19 +51,20 @@ object LocalFolderBrowser {
         )
         val results = mutableListOf<LocalBrowserItem>()
         context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-            val idIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            val sizeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            if (idIdx < 0 || nameIdx < 0) return@use
             while (cursor.moveToNext()) {
                 val docId = cursor.getString(idIdx) ?: continue
                 val name = cursor.getString(nameIdx) ?: continue
-                val mime = cursor.getString(mimeIdx) ?: ""
+                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) ?: "" else ""
                 val isFolder = mime == DocumentsContract.Document.MIME_TYPE_DIR
                 val isPdf = mime == "application/pdf" || name.endsWith(".pdf", ignoreCase = true)
                 if (!isFolder && !isPdf) continue
 
-                val size = if (!cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
                 val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                 results.add(
                     LocalBrowserItem(

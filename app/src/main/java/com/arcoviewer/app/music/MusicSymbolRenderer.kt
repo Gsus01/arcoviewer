@@ -50,6 +50,7 @@ class MusicSymbolRenderer(context: Context) {
         strokeJoin = Paint.Join.ROUND
     }
 
+    private val cacheLock = Any()
     private val pathCache = LinkedHashMap<String, Pair<Path, Boolean>>(64, 0.75f, true)
 
     fun draw(canvas: Canvas, symbol: MusicSymbolAnnotation) {
@@ -108,7 +109,7 @@ class MusicSymbolRenderer(context: Context) {
     /**
      * Flattens the symbol's vector path into clean polyline contours for PDF /AP appearance streams.
      */
-    fun extractGeometryForPdf(symbol: MusicSymbolAnnotation): SymbolVectorGeometry {
+    fun extractGeometryForPdf(symbol: MusicSymbolAnnotation): SymbolVectorGeometry = synchronized(cacheLock) {
         val (path, isFilled) = getOrBuildPath(symbol)
         val bounds = RectF()
         path.computeBounds(bounds, true)
@@ -134,7 +135,7 @@ class MusicSymbolRenderer(context: Context) {
             }
         } while (pm.nextContour())
 
-        return SymbolVectorGeometry(
+        SymbolVectorGeometry(
             contours = contours,
             isFilled = isFilled,
             strokeWidth = symbol.strokeWidth.coerceIn(2.0f, 6.5f),
@@ -142,7 +143,7 @@ class MusicSymbolRenderer(context: Context) {
         )
     }
 
-    private fun getOrBuildPath(symbol: MusicSymbolAnnotation): Pair<Path, Boolean> {
+    private fun getOrBuildPath(symbol: MusicSymbolAnnotation): Pair<Path, Boolean> = synchronized(cacheLock) {
         val cacheKey = "${symbol.id}_${symbol.kind}_${symbol.centerX}_${symbol.centerY}_${symbol.width}_${symbol.height}"
         pathCache[cacheKey]?.let { return it }
 
@@ -157,7 +158,7 @@ class MusicSymbolRenderer(context: Context) {
             if (firstKey != null) pathCache.remove(firstKey)
         }
         pathCache[cacheKey] = built
-        return built
+        built
     }
 
     private fun buildSmuflGlyphPath(symbol: MusicSymbolAnnotation): Path {

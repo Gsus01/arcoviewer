@@ -270,9 +270,10 @@ fun LibraryScreen(
         )
     }
 
-    if (orderPopupOpen && state.currentFolder != null && state.currentProgramEntries.isNotEmpty()) {
+    val orderFolder = state.currentFolder
+    if (orderPopupOpen && orderFolder != null && state.currentProgramEntries.isNotEmpty()) {
         ProgramOrderPopup(
-            folderName = state.currentFolder!!.name,
+            folderName = orderFolder.name,
             entries = state.currentProgramEntries,
             activeScoreId = null,
             onSelectScore = { entry ->

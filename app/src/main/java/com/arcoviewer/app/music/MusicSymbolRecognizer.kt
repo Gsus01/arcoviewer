@@ -10,6 +10,8 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class RecognitionOutcome(
     val symbol: MusicSymbolAnnotation,
@@ -31,8 +33,10 @@ class MusicSymbolRecognizer(private val context: Context) : AutoCloseable {
     private var inputBuffers: List<TensorBuffer>? = null
     private var outputBuffers: List<TensorBuffer>? = null
     private var initFailed: Boolean = false
+    private val closed = AtomicBoolean(false)
 
     private fun ensureLoaded(): Boolean {
+        if (closed.get()) return false
         if (model != null) return true
         if (initFailed) return false
         return try {
@@ -59,10 +63,13 @@ class MusicSymbolRecognizer(private val context: Context) : AutoCloseable {
         enabledCategories: Set<SymbolCategory>,
         colorArgb: Int,
         strokeWidth: Float,
-    ): RecognitionOutcome? = withContext(inferenceDispatcher) {
-        if (strokes.isEmpty() || strokes.size > MAX_GROUP_STROKES || enabledCategories.isEmpty()) {
-            return@withContext null
-        }
+    ): RecognitionOutcome? {
+        if (closed.get()) return null
+        return try {
+            withContext(inferenceDispatcher) {
+                if (closed.get() || strokes.isEmpty() || strokes.size > MAX_GROUP_STROKES || enabledCategories.isEmpty()) {
+                    return@withContext null
+                }
 
         val polylines = strokes.map { StrokeRasterizer.extractPoints(it) }.filter { it.isNotEmpty() }
         if (polylines.isEmpty()) return@withContext null
@@ -147,17 +154,25 @@ class MusicSymbolRecognizer(private val context: Context) : AutoCloseable {
             strokeWidth = strokeWidth,
         )
         RecognitionOutcome(ann, bestProb)
+            }
+        } catch (_: RejectedExecutionException) {
+            null
+        }
     }
 
     override fun close() {
-        inferenceDispatcher.executor.execute {
-            try {
-                model?.close()
-            } catch (_: Throwable) {
+        if (!closed.compareAndSet(false, true)) return
+        try {
+            inferenceDispatcher.executor.execute {
+                try {
+                    model?.close()
+                } catch (_: Throwable) {
+                }
+                model = null
+                inputBuffers = null
+                outputBuffers = null
             }
-            model = null
-            inputBuffers = null
-            outputBuffers = null
+        } catch (_: RejectedExecutionException) {
         }
         inferenceDispatcher.close()
     }

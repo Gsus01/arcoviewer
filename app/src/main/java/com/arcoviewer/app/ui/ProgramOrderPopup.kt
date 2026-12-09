@@ -80,7 +80,9 @@ fun ProgramOrderPopup(
 
     val lazyListState = rememberLazyListState()
     val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
-        localEntries = ScoreOrderManager.moveItem(localEntries, from.index, to.index)
+        if (from.index in localEntries.indices && to.index in localEntries.indices) {
+            localEntries = ScoreOrderManager.moveItem(localEntries, from.index, to.index)
+        }
     }
 
     LaunchedEffect(activeScoreId) {

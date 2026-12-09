@@ -36,18 +36,24 @@ object MarginCropper {
     ): CropRect {
         val w = bitmap.width
         val h = bitmap.height
-        if (w <= 0 || h <= 0) return CropRect.FULL
+        if (w <= 0 || h <= 0 || bitmap.isRecycled) return CropRect.FULL
 
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        // Scan row-by-row (~6 KB buffer) instead of allocating a full-page IntArray (~20-32 MB).
+        val step = sampleStep.coerceAtLeast(1)
+        val row = IntArray(w)
+        var cachedRowY = -1
 
         return computeCropRect(
             width = w,
             height = h,
             paddingFraction = paddingFraction,
-            sampleStep = sampleStep,
+            sampleStep = step,
         ) { x, y ->
-            val argb = pixels[y * w + x]
+            if (y != cachedRowY) {
+                bitmap.getPixels(row, 0, w, 0, y, w, 1)
+                cachedRowY = y
+            }
+            val argb = row[x]
             val r = Color.red(argb)
             val g = Color.green(argb)
             val b = Color.blue(argb)

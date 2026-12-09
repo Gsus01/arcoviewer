@@ -82,6 +82,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     private var activeStrokePointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var activeStrokeId: InProgressStrokeId? = null
     private var activeStrokePageIndex: Int = 0
+    private var activeStrokeDocumentKey: String = ""
 
     private var isErasing: Boolean = false
     private var lastErasePageIndex: Int = -1
@@ -131,9 +132,10 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             if (pageDimensions.isEmpty() || width <= 0 || height <= 0) return
 
             if (readingMode == ReadingMode.SINGLE_PAGE) {
-                if (halfTurnActive && currentSinglePageIndex + 1 < pageDimensions.size) {
+                val safeSingleIdx = currentSinglePageIndex.coerceIn(0, pageDimensions.lastIndex)
+                if (halfTurnActive && safeSingleIdx + 1 < pageDimensions.size) {
                     val splitY = height * 0.5f
-                    val nextPageIdx = currentSinglePageIndex + 1
+                    val nextPageIdx = safeSingleIdx + 1
 
                     // Top half shows upcoming page; bottom half keeps current page readable.
                     canvas.save()
@@ -143,12 +145,12 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
                     canvas.save()
                     canvas.clipRect(0f, splitY, width.toFloat(), height.toFloat())
-                    drawPage(canvas, currentSinglePageIndex, computeSinglePageTransform(currentSinglePageIndex))
+                    drawPage(canvas, safeSingleIdx, computeSinglePageTransform(safeSingleIdx))
                     canvas.restore()
 
                     canvas.drawLine(0f, splitY, width.toFloat(), splitY, halfTurnDividerPaint)
                 } else {
-                    drawPage(canvas, currentSinglePageIndex, computeSinglePageTransform(currentSinglePageIndex))
+                    drawPage(canvas, safeSingleIdx, computeSinglePageTransform(safeSingleIdx))
                 }
             } else {
                 drawVisibleContinuousPages(canvas)
@@ -204,7 +206,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         canvas.drawRect(destRect, pagePlaceholderPaint)
 
         val rendered = renderedPages[pageIndex]
-        if (rendered != null) {
+        if (rendered != null && !rendered.bitmap.isRecycled) {
             canvas.drawBitmap(rendered.bitmap, null, destRect, bitmapPaint)
         } else {
             onRequestPage?.invoke(pageIndex)
@@ -229,13 +231,17 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     private val finishedListener = object : InProgressStrokesFinishedListener {
         override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) {
             if (strokes.isEmpty()) return
+            try {
+                inProgressStrokesView.removeFinishedStrokes(strokes.keys)
+            } catch (_: RuntimeException) {
+            }
             val targetPage = activeStrokePageIndex
+            if (activeStrokeDocumentKey != documentKey || targetPage !in pageDimensions.indices) return
             val added = strokes.values.toList()
             val existing = strokesByPage[targetPage].orEmpty()
             val updated = existing + added
             strokesByPage = strokesByPage + (targetPage to updated)
             dryLayerView.invalidate()
-            inProgressStrokesView.removeFinishedStrokes(strokes.keys)
             onAnnotationsCommitted?.invoke(targetPage, updated, symbolsByPage[targetPage].orEmpty(), added)
         }
     }
@@ -542,11 +548,14 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         }
 
     private fun findPageAtViewY(viewY: Float): Int {
+        if (pageDimensions.isEmpty()) return 0
+        val maxIdx = pageDimensions.lastIndex
         if (readingMode == ReadingMode.SINGLE_PAGE || continuousSlots.isEmpty()) {
-            if (halfTurnActive && currentSinglePageIndex + 1 < pageDimensions.size && viewY < height * 0.5f) {
-                return currentSinglePageIndex + 1
+            val safeSingleIdx = currentSinglePageIndex.coerceIn(0, maxIdx)
+            if (halfTurnActive && safeSingleIdx + 1 < pageDimensions.size && viewY < height * 0.5f) {
+                return safeSingleIdx + 1
             }
-            return currentSinglePageIndex
+            return safeSingleIdx
         }
         var closestIdx = 0
         var closestDist = Float.MAX_VALUE
@@ -554,19 +563,20 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             val t = computeContinuousTransform(slot)
             val top = t.pageToViewY(0f)
             val bottom = t.pageToViewY(slot.canonicalHeight)
-            if (viewY in top..bottom) return slot.pageIndex
+            if (viewY in top..bottom) return slot.pageIndex.coerceIn(0, maxIdx)
             val dist = minOf(abs(viewY - top), abs(viewY - bottom))
             if (dist < closestDist) {
                 closestDist = dist
                 closestIdx = slot.pageIndex
             }
         }
-        return closestIdx
+        return closestIdx.coerceIn(0, maxIdx)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val pointerIndex = event.actionIndex
+        if (pointerIndex !in 0 until event.pointerCount) return false
         val toolType = event.getToolType(pointerIndex)
         val isStylusEvent = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
         val shouldDraw = isStylusEvent || (toolState.allowFingerDrawing && event.pointerCount == 1 && !isScaling)
@@ -586,6 +596,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     private fun handleInkEvent(event: MotionEvent, toolType: Int): Boolean {
         val action = event.actionMasked
         val pointerIndex = event.actionIndex
+        if (pointerIndex !in 0 until event.pointerCount) return true
         val pointerId = event.getPointerId(pointerIndex)
 
         val sideButtonPressed = event.isButtonPressed(MotionEvent.BUTTON_STYLUS_PRIMARY) ||
@@ -601,23 +612,30 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         predictor.record(event)
         when (action) {
             MotionEvent.ACTION_DOWN -> {
+                if (pageDimensions.isEmpty()) return true
                 scroller.forceFinished(true)
                 parent?.requestDisallowInterceptTouchEvent(true)
                 requestUnbufferedDispatch(event)
 
                 val targetPage = findPageAtViewY(event.y)
                 activeStrokePageIndex = targetPage
+                activeStrokeDocumentKey = documentKey
                 val viewToPage = pageTransformFor(targetPage).toViewToPageMatrix()
 
-                val strokeId = inProgressStrokesView.startStroke(
-                    event = event,
-                    pointerId = pointerId,
-                    brush = toolState.toBrush(),
-                    motionEventToWorldTransform = viewToPage,
-                    strokeToWorldTransform = IDENTITY_MATRIX,
-                )
-                activeStrokePointerId = pointerId
-                activeStrokeId = strokeId
+                try {
+                    val strokeId = inProgressStrokesView.startStroke(
+                        event = event,
+                        pointerId = pointerId,
+                        brush = toolState.toBrush(),
+                        motionEventToWorldTransform = viewToPage,
+                        strokeToWorldTransform = IDENTITY_MATRIX,
+                    )
+                    activeStrokePointerId = pointerId
+                    activeStrokeId = strokeId
+                } catch (_: RuntimeException) {
+                    activeStrokePointerId = MotionEvent.INVALID_POINTER_ID
+                    activeStrokeId = null
+                }
                 return true
             }
 
@@ -628,6 +646,8 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                     val predicted = predictor.predict()
                     try {
                         inProgressStrokesView.addToStroke(event, activeStrokePointerId, strokeId, predicted)
+                    } catch (_: RuntimeException) {
+                        cancelActiveInk()
                     } finally {
                         predicted?.recycle()
                     }
@@ -635,13 +655,19 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                 return true
             }
 
-            MotionEvent.ACTION_UP -> {
+            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
                 val strokeId = activeStrokeId
                 if (strokeId != null && pointerId == activeStrokePointerId) {
-                    inProgressStrokesView.finishStroke(event, pointerId, strokeId)
+                    try {
+                        inProgressStrokesView.finishStroke(event, pointerId, strokeId)
+                    } catch (_: RuntimeException) {
+                        cancelActiveInk()
+                    }
+                    activeStrokePointerId = MotionEvent.INVALID_POINTER_ID
+                    activeStrokeId = null
+                } else if (action == MotionEvent.ACTION_UP) {
+                    cancelActiveInk()
                 }
-                activeStrokePointerId = MotionEvent.INVALID_POINTER_ID
-                activeStrokeId = null
                 return true
             }
 
@@ -763,10 +789,14 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                     // Seamlessly hand off to the remaining finger when lifting one finger after a pinch.
                     if (event.pointerCount == 2) {
                         val remainingIndex = if (event.actionIndex == 0) 1 else 0
-                        lastFingerX = event.getX(remainingIndex)
-                        lastFingerY = event.getY(remainingIndex)
-                        fingerDragActive = true
-                        dragMovedEnough = true
+                        if (remainingIndex < event.pointerCount) {
+                            lastFingerX = event.getX(remainingIndex)
+                            lastFingerY = event.getY(remainingIndex)
+                            fingerDragActive = true
+                            dragMovedEnough = true
+                        } else {
+                            fingerDragActive = false
+                        }
                     } else {
                         fingerDragActive = false
                     }
@@ -815,7 +845,12 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     }
 
     private fun cancelActiveInk() {
-        activeStrokeId?.let { inProgressStrokesView.cancelStroke(it, null) }
+        activeStrokeId?.let {
+            try {
+                inProgressStrokesView.cancelStroke(it, null)
+            } catch (_: RuntimeException) {
+            }
+        }
         activeStrokeId = null
         activeStrokePointerId = MotionEvent.INVALID_POINTER_ID
         isErasing = false

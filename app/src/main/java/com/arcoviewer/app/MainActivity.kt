@@ -60,6 +60,7 @@ import com.arcoviewer.app.ui.ProgramScoreEntry
 import com.arcoviewer.app.ui.ScoreViewerScreen
 import com.arcoviewer.app.ui.ScoreViewerUiState
 import com.arcoviewer.app.ui.SettingsDialog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -108,7 +109,10 @@ class MainActivity : ComponentActivity() {
 
     private var controller: PdfDocumentController? = null
     private var annotationViewRef: ScoreAnnotationView? = null
-    private val inFlightPages = mutableSetOf<Int>()
+    private var openDocumentJob: Job? = null
+    private var openDocumentSeq: Long = 0L
+    private val pageLoadJobs = mutableListOf<Job>()
+    private val inFlightPages = mutableSetOf<String>()
     private val saveJobs = mutableMapOf<String, Job>()
     private var driveSyncDebounceJob: Job? = null
     private var pendingRecogGroup: PendingRecognitionGroup? = null
@@ -619,7 +623,11 @@ class MainActivity : ComponentActivity() {
 
     private fun openLocalFolder(folder: LocalFolderEntity) {
         val uri = Uri.parse(folder.treeUri)
-        val rootDocId = LocalFolderBrowser.rootDocumentId(uri)
+        val rootDocId = runCatching { LocalFolderBrowser.rootDocumentId(uri) }
+            .onFailure {
+                setLibraryError("No se puede acceder a la carpeta local (permiso revocado o URI inválida).")
+            }
+            .getOrNull() ?: return
         val crumb = FolderCrumb.Local(
             treeUri = folder.treeUri,
             documentId = rootDocId,
@@ -686,6 +694,8 @@ class MainActivity : ComponentActivity() {
     ) {
         try {
             action(token)
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (err: DriveApiException) {
             Log.e("ArcoDrive", "Drive API error HTTP ${err.httpCode}: ${err.message}", err)
             if (err.httpCode == 401) {
@@ -852,7 +862,9 @@ class MainActivity : ComponentActivity() {
                     driveRepository.refreshFolder(outcome.accessToken, crumb.folderId, crumb.rootFolderId, crumb.resourceKey)
                 } catch (_: IOException) {
                     showLibraryInfo("Sin conexión · caché local")
-                } catch (err: DriveApiException) {
+                } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (err: DriveApiException) {
                     setLibraryError(err.message)
                 } finally {
                     libraryState = libraryState.copy(isLoading = false)
@@ -953,7 +965,9 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        lifecycleScope.launch {
+        openDocumentJob?.cancel()
+        val seq = ++openDocumentSeq
+        openDocumentJob = lifecycleScope.launch {
             libraryState = libraryState.copy(openingFileId = item.fileId, statusMessage = null)
             try {
                 val token = when (val auth = driveAuth.authorize()) {
@@ -962,7 +976,9 @@ class MainActivity : ComponentActivity() {
                         if (hasLocal) {
                             null
                         } else {
-                            libraryState = libraryState.copy(openingFileId = null)
+                            if (seq == openDocumentSeq) {
+                                libraryState = libraryState.copy(openingFileId = null)
+                            }
                             pendingDriveAction = { t ->
                                 val file = driveRepository.ensureFileDownloaded(t, item)
                                 openDriveFileInViewer(item, file, programEntryId)
@@ -978,43 +994,78 @@ class MainActivity : ComponentActivity() {
                 } catch (io: IOException) {
                     if (hasLocal) cachedFile else throw io
                 }
-                openDriveFileInViewer(item, localFile, programEntryId)
+                if (seq != openDocumentSeq) return@launch
+                openDriveFileInViewerSuspend(item, localFile, programEntryId, seq)
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (err: Exception) {
-                setLibraryError(err.message ?: "No se pudo abrir la partitura.")
+                if (seq == openDocumentSeq) {
+                    setLibraryError(err.message ?: "No se pudo abrir la partitura.")
+                }
             } finally {
-                libraryState = libraryState.copy(openingFileId = null)
+                if (seq == openDocumentSeq && libraryState.openingFileId == item.fileId) {
+                    libraryState = libraryState.copy(openingFileId = null)
+                }
             }
         }
     }
 
     private fun openDriveFileInViewer(item: DriveItemEntity, file: File, programEntryId: String?) {
-        lifecycleScope.launch {
-            val latestItem = driveDao.getItem(item.fileId) ?: item
-            val opened = withContext(Dispatchers.IO) {
-                runCatching {
-                    PdfDocumentController.openFile(
-                        file = file,
-                        title = cleanPdfTitle(latestItem.name),
-                        documentId = "drive_${latestItem.fileId}",
-                    )
+        openDocumentJob?.cancel()
+        val seq = ++openDocumentSeq
+        openDocumentJob = lifecycleScope.launch {
+            openDriveFileInViewerSuspend(item, file, programEntryId, seq)
+        }
+    }
+
+    private suspend fun openDriveFileInViewerSuspend(
+        item: DriveItemEntity,
+        file: File,
+        programEntryId: String?,
+        seq: Long,
+    ) {
+        val latestItem = driveDao.getItem(item.fileId) ?: item
+        val opened = withContext(Dispatchers.IO) {
+            runCatching {
+                PdfDocumentController.openFile(
+                    file = file,
+                    title = cleanPdfTitle(latestItem.name),
+                    documentId = "drive_${latestItem.fileId}",
+                )
+            }
+        }
+        opened.onSuccess { doc ->
+            // Discard stale open if the user already switched to another score while opening on IO.
+            if (seq != openDocumentSeq || isDestroyed || isFinishing) {
+                doc.close()
+                return
+            }
+            attachDocument(
+                newController = doc,
+                driveFileId = latestItem.fileId,
+                driveCanEdit = latestItem.canEdit,
+                driveHasPendingSync = latestItem.hasPendingSync,
+                programEntryId = programEntryId,
+            )
+            activeScreen = AppScreen.VIEWER
+            if (!latestItem.canEdit) {
+                tryRestoreReadOnlyBackup(latestItem.fileId)
+            } else if (latestItem.hasPendingSync) {
+                syncDriveFileNow(latestItem.fileId, interactiveAuth = false)
+            }
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            // Evict corrupted cached file on IO failure so the next tap triggers a clean re-download.
+            if (err is IOException) {
+                withContext(Dispatchers.IO) {
+                    if (file.exists()) {
+                        file.delete()
+                    }
+                    driveDao.updateLocalCache(latestItem.fileId, null, null, 0L)
                 }
             }
-            opened.onSuccess { doc ->
-                attachDocument(
-                    newController = doc,
-                    driveFileId = latestItem.fileId,
-                    driveCanEdit = latestItem.canEdit,
-                    driveHasPendingSync = latestItem.hasPendingSync,
-                    programEntryId = programEntryId,
-                )
-                activeScreen = AppScreen.VIEWER
-                if (!latestItem.canEdit) {
-                    tryRestoreReadOnlyBackup(latestItem.fileId)
-                } else if (latestItem.hasPendingSync) {
-                    syncDriveFileNow(latestItem.fileId, interactiveAuth = false)
-                }
-            }.onFailure { err ->
-                setLibraryError(err.message ?: "No se pudo renderizar el PDF descargado.")
+            if (seq == openDocumentSeq) {
+                setLibraryError(err.message ?: "PDF dañado o inaccesible; pulsa de nuevo para re-descargar.")
             }
         }
     }
@@ -1156,6 +1207,7 @@ class MainActivity : ComponentActivity() {
     private suspend fun reloadCurrentDrivePdfBase(fileId: String) {
         val currentDoc = controller ?: return
         if (currentDoc.documentId != "drive_$fileId") return
+        val expectedSeq = openDocumentSeq
         val baseFile = driveRepository.localCacheFile(fileId)
         if (!baseFile.exists()) return
         val reopened = withContext(Dispatchers.IO) {
@@ -1168,11 +1220,11 @@ class MainActivity : ComponentActivity() {
             }.getOrNull()
         } ?: return
 
-        if (controller?.documentId != "drive_$fileId") {
+        if (expectedSeq != openDocumentSeq || controller !== currentDoc || isDestroyed || isFinishing) {
             reopened.close()
             return
         }
-        inFlightPages.clear()
+        cancelPageLoadJobs()
         controller?.close()
         controller = reopened
         val clampedPage = uiState.pageIndex.coerceIn(0, (reopened.pageCount - 1).coerceAtLeast(0))
@@ -1290,11 +1342,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openPdfUri(uri: Uri, programEntryId: String?) {
-        lifecycleScope.launch {
+        openDocumentJob?.cancel()
+        val seq = ++openDocumentSeq
+        openDocumentJob = lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { PdfDocumentController.openUri(this@MainActivity, uri) }
             }
             result.onSuccess { opened ->
+                if (seq != openDocumentSeq || isDestroyed || isFinishing) {
+                    opened.close()
+                    return@launch
+                }
                 attachDocument(
                     newController = opened,
                     driveFileId = null,
@@ -1304,9 +1362,18 @@ class MainActivity : ComponentActivity() {
                 )
                 activeScreen = AppScreen.VIEWER
             }.onFailure { err ->
-                setLibraryError(err.message ?: "No se pudo abrir el archivo PDF")
+                if (err is CancellationException) throw err
+                if (seq == openDocumentSeq) {
+                    setLibraryError(err.message ?: "No se pudo abrir el archivo PDF")
+                }
             }
         }
+    }
+
+    private fun cancelPageLoadJobs() {
+        pageLoadJobs.forEach { it.cancel() }
+        pageLoadJobs.clear()
+        inFlightPages.clear()
     }
 
     private fun attachDocument(
@@ -1318,7 +1385,7 @@ class MainActivity : ComponentActivity() {
     ) {
         flushPendingRecognitionNow()
         flushPendingDriveSyncIfNeeded()
-        inFlightPages.clear()
+        cancelPageLoadJobs()
         history.clear()
         controller?.close()
         controller = newController
@@ -1391,10 +1458,11 @@ class MainActivity : ComponentActivity() {
         val hasStrokes = uiState.strokesByPage.containsKey(pageIndex)
         val hasSymbols = uiState.symbolsByPage.containsKey(pageIndex)
         if (hasBitmap && hasStrokes && hasSymbols) return
-        if (!inFlightPages.add(pageIndex)) return
-
         val docId = doc.documentId
-        lifecycleScope.launch {
+        val flightKey = "$docId:$pageIndex"
+        if (!inFlightPages.add(flightKey)) return
+
+        val job = lifecycleScope.launch {
             try {
                 val targetWidth = resources.displayMetrics.widthPixels.coerceAtLeast(1200)
                 val rendered = if (hasBitmap) uiState.renderedPages[pageIndex] else doc.renderPage(pageIndex, targetWidth)
@@ -1409,7 +1477,7 @@ class MainActivity : ComponentActivity() {
                     strokeStore.loadPageSymbols(docId, pageIndex)
                 }
 
-                if (controller?.documentId != docId) return@launch
+                if (controller !== doc) return@launch
 
                 val updatedPages = if (rendered != null) {
                     prunePageCache(uiState.renderedPages + (pageIndex to rendered), uiState.pageIndex)
@@ -1432,9 +1500,11 @@ class MainActivity : ComponentActivity() {
                     symbolsByPage = updatedSymbols,
                 )
             } finally {
-                inFlightPages.remove(pageIndex)
+                inFlightPages.remove(flightKey)
             }
         }
+        pageLoadJobs.add(job)
+        job.invokeOnCompletion { pageLoadJobs.remove(job) }
     }
 
     private fun prunePageCache(
@@ -1638,6 +1708,9 @@ class MainActivity : ComponentActivity() {
         name.removeSuffix(".pdf").removeSuffix(".PDF")
 
     override fun onDestroy() {
+        openDocumentJob?.cancel()
+        openDocumentJob = null
+        cancelPageLoadJobs()
         cancelPendingRecognition()
         symbolRecognizer.close()
         controller?.close()
