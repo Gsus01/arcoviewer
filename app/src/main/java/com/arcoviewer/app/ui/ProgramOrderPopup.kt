@@ -1,10 +1,9 @@
 package com.arcoviewer.app.ui
 
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -35,26 +33,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.zIndex
 import com.arcoviewer.app.storage.ScoreOrderManager
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 
 data class ProgramScoreEntry(
     val id: String,
@@ -62,8 +55,8 @@ data class ProgramScoreEntry(
 )
 
 /**
- * Compact floating popup showing the ordered file list of the current folder.
- * Uses deterministic fixed-slot stepping, boundary clamping, and edge auto-scroll.
+ * Compact floating popup showing the ordered file list of the current folder,
+ * powered by sh.calvin.reorderable for reliable drag-and-drop and edge scrolling.
  */
 @Composable
 fun ProgramOrderPopup(
@@ -74,67 +67,25 @@ fun ProgramOrderPopup(
     onCommitOrder: (List<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var localEntries by remember(entries) { mutableStateOf(entries) }
+    var localEntries by remember { mutableStateOf(entries) }
+    var isCurrentlyDragging by remember { mutableStateOf(false) }
+
+    // Sync external updates only when not actively dragging so reordering is never interrupted.
     LaunchedEffect(entries) {
-        if (localEntries.map { it.id } != entries.map { it.id }) {
+        if (!isCurrentlyDragging && localEntries != entries) {
             localEntries = entries
         }
     }
 
-    val listState = rememberLazyListState()
-    var draggingId by remember { mutableStateOf<String?>(null) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-
-    val rowHeightDp = 56.dp
-    val spacingDp = 6.dp
-    val density = LocalDensity.current
-    val stepPx = with(density) { (rowHeightDp + spacingDp).toPx() }
-    val edgeZonePx = with(density) { 64.dp.toPx() }
-    val maxAutoScrollPxPerFrame = with(density) { 10.dp.toPx() }
+    val lazyListState = rememberLazyListState()
+    val reorderableState = rememberReorderableLazyListState(lazyListState) { from, to ->
+        localEntries = ScoreOrderManager.moveItem(localEntries, from.index, to.index)
+    }
 
     LaunchedEffect(activeScoreId) {
         val idx = localEntries.indexOfFirst { it.id == activeScoreId }
         if (idx > 2) {
-            listState.scrollToItem((idx - 2).coerceAtLeast(0))
-        }
-    }
-
-    fun applyDragDelta(draggedKey: String, deltaY: Float) {
-        val currentIdx = localEntries.indexOfFirst { it.id == draggedKey }
-        if (currentIdx < 0) return
-        val step = ScoreOrderManager.resolveDragStep(
-            items = localEntries,
-            currentIndex = currentIdx,
-            proposedOffsetY = dragOffsetY + deltaY,
-            stepPx = stepPx,
-        )
-        localEntries = step.items
-        dragOffsetY = step.offsetY
-    }
-
-    // Smooth auto-scroll only when dragging near edges and more items exist in that direction.
-    LaunchedEffect(draggingId) {
-        val key = draggingId ?: return@LaunchedEffect
-        while (draggingId == key) {
-            withFrameNanos { }
-            val currentIdx = localEntries.indexOfFirst { it.id == key }
-            if (currentIdx < 0) break
-
-            val scrollDelta = computeEdgeScrollDelta(
-                listState = listState,
-                draggedKey = key,
-                currentIndex = currentIdx,
-                lastIndex = localEntries.lastIndex,
-                dragOffsetY = dragOffsetY,
-                edgeZonePx = edgeZonePx,
-                maxSpeedPx = maxAutoScrollPxPerFrame,
-            )
-            if (scrollDelta != 0f) {
-                val consumed = listState.scrollBy(scrollDelta)
-                if (consumed != 0f) {
-                    applyDragDelta(key, consumed)
-                }
-            }
+            lazyListState.scrollToItem((idx - 2).coerceAtLeast(0))
         }
     }
 
@@ -185,115 +136,89 @@ fun ProgramOrderPopup(
                 Spacer(Modifier.height(12.dp))
 
                 LazyColumn(
-                    state = listState,
-                    userScrollEnabled = draggingId == null,
+                    state = lazyListState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 460.dp)
-                        .clipToBounds(),
+                        .heightIn(max = 460.dp),
                     contentPadding = PaddingValues(vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(spacingDp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     itemsIndexed(localEntries, key = { _, item -> item.id }) { index, entry ->
-                        val isActive = entry.id == activeScoreId
-                        val isDragging = draggingId == entry.id
+                        ReorderableItem(state = reorderableState, key = entry.id) { isDragging ->
+                            val isActive = entry.id == activeScoreId
+                            val elevation by animateDpAsState(if (isDragging) 12.dp else 0.dp, label = "dragElev")
 
-                        val itemModifier = Modifier
-                            .fillMaxWidth()
-                            .height(rowHeightDp)
-                            .let { base -> if (isDragging) base else base.animateItem() }
-                            .zIndex(if (isDragging) 2f else 0f)
-                            .graphicsLayer {
-                                translationY = if (isDragging) dragOffsetY else 0f
-                                scaleX = if (isDragging) 1.02f else 1f
-                                scaleY = if (isDragging) 1.02f else 1f
-                                shadowElevation = if (isDragging) 16f else 0f
-                            }
-                            .border(
-                                width = if (isDragging || isActive) 1.dp else 0.dp,
-                                color = if (isDragging || isActive) Color(0x77F59E0B) else Color.Transparent,
+                            Surface(
                                 shape = RoundedCornerShape(14.dp),
-                            )
-                            .clickable(enabled = draggingId == null) {
-                                onSelectScore(entry)
-                            }
-
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = when {
-                                isDragging -> Color(0xFF2B2B34)
-                                isActive -> Color(0x28F59E0B)
-                                else -> Color(0xFF212126)
-                            },
-                            modifier = itemModifier,
-                        ) {
-                            Row(
+                                shadowElevation = elevation,
+                                color = when {
+                                    isDragging -> Color(0xFF2B2B34)
+                                    isActive -> Color(0x28F59E0B)
+                                    else -> Color(0xFF212126)
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    .height(56.dp)
+                                    .border(
+                                        width = if (isDragging || isActive) 1.dp else 0.dp,
+                                        color = if (isDragging || isActive) Color(0x77F59E0B) else Color.Transparent,
+                                        shape = RoundedCornerShape(14.dp),
+                                    )
+                                    .clickable(enabled = !isDragging) {
+                                        onSelectScore(entry)
+                                    },
                             ) {
-                                Box(
+                                Row(
                                     modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isActive) Color(0xFFF59E0B) else Color(0xFF32323A)),
-                                    contentAlignment = Alignment.Center,
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isActive) Color(0xFFF59E0B) else Color(0xFF32323A)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "${index + 1}",
+                                            color = if (isActive) Color(0xFF141416) else Color(0xFFD4D4D8),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+
                                     Text(
-                                        text = "${index + 1}",
-                                        color = if (isActive) Color(0xFF141416) else Color(0xFFD4D4D8),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
+                                        text = entry.title,
+                                        color = if (isActive) Color(0xFFFDE68A) else Color(0xFFF4F4F5),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
                                     )
-                                }
 
-                                Text(
-                                    text = entry.title,
-                                    color = if (isActive) Color(0xFFFDE68A) else Color(0xFFF4F4F5),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .pointerInput(entry.id) {
-                                            detectDragGestures(
-                                                onDragStart = {
-                                                    draggingId = entry.id
-                                                    dragOffsetY = 0f
+                                    IconButton(
+                                        onClick = {},
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .draggableHandle(
+                                                onDragStarted = { isCurrentlyDragging = true },
+                                                onDragStopped = {
+                                                    isCurrentlyDragging = false
+                                                    onCommitOrder(localEntries.map { it.id })
                                                 },
-                                                onDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    if (draggingId != entry.id) return@detectDragGestures
-                                                    applyDragDelta(entry.id, dragAmount.y)
-                                                },
-                                                onDragEnd = {
-                                                    if (draggingId == entry.id) {
-                                                        onCommitOrder(localEntries.map { it.id })
-                                                    }
-                                                    draggingId = null
-                                                    dragOffsetY = 0f
-                                                },
-                                                onDragCancel = {
-                                                    draggingId = null
-                                                    dragOffsetY = 0f
-                                                },
-                                            )
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.DragHandle,
-                                        contentDescription = "Arrastrar para reordenar",
-                                        tint = if (isDragging) Color(0xFFF59E0B) else Color(0xFF71717A),
-                                        modifier = Modifier.size(22.dp),
-                                    )
+                                            ),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DragHandle,
+                                            contentDescription = "Arrastrar para reordenar",
+                                            tint = if (isDragging) Color(0xFFF59E0B) else Color(0xFF71717A),
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -301,34 +226,5 @@ fun ProgramOrderPopup(
                 }
             }
         }
-    }
-}
-
-private fun computeEdgeScrollDelta(
-    listState: LazyListState,
-    draggedKey: String,
-    currentIndex: Int,
-    lastIndex: Int,
-    dragOffsetY: Float,
-    edgeZonePx: Float,
-    maxSpeedPx: Float,
-): Float {
-    val layoutInfo = listState.layoutInfo
-    val draggedInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == draggedKey } ?: return 0f
-    val top = draggedInfo.offset + dragOffsetY
-    val bottom = top + draggedInfo.size
-    val viewportStart = layoutInfo.viewportStartOffset.toFloat()
-    val viewportEnd = layoutInfo.viewportEndOffset.toFloat()
-
-    return when {
-        currentIndex > 0 && top < viewportStart + edgeZonePx && listState.canScrollBackward -> {
-            val intensity = ((viewportStart + edgeZonePx - top) / edgeZonePx).coerceIn(0.2f, 1.0f)
-            -maxSpeedPx * intensity
-        }
-        currentIndex < lastIndex && bottom > viewportEnd - edgeZonePx && listState.canScrollForward -> {
-            val intensity = ((bottom - (viewportEnd - edgeZonePx)) / edgeZonePx).coerceIn(0.2f, 1.0f)
-            maxSpeedPx * intensity
-        }
-        else -> 0f
     }
 }
