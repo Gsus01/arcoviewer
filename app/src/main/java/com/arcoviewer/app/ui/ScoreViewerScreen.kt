@@ -165,6 +165,7 @@ fun ScoreViewerScreen(
                     renderedPages = state.renderedPages,
                     strokesByPage = state.strokesByPage,
                     toolState = state.toolState,
+                    cropAxisLocked = state.cropFitted,
                 )
 
                 val appliedSeq = (view.tag as? Int) ?: 0
@@ -223,10 +224,6 @@ fun ScoreViewerScreen(
                 onOpenSettings = {
                     activePopover = ActivePopover.NONE
                     onOpenSettings()
-                },
-                onHideToolbar = {
-                    activePopover = ActivePopover.NONE
-                    onToggleToolbar()
                 },
             )
         }
@@ -488,7 +485,6 @@ private fun TopScoreBar(
     onOpenPdf: () -> Unit,
     onToggleAutoCrop: () -> Unit,
     onOpenSettings: () -> Unit,
-    onHideToolbar: () -> Unit,
 ) {
     Surface(
         color = Color(0xDD18181B),
@@ -561,14 +557,6 @@ private fun TopScoreBar(
                     contentDescription = "Ajustes",
                     tint = Color(0xFFE4E4E7),
                     modifier = Modifier.size(20.dp),
-                )
-            }
-            IconButton(onClick = onHideToolbar, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Ocultar barras",
-                    tint = Color(0xFFA1A1AA),
-                    modifier = Modifier.size(18.dp),
                 )
             }
         }

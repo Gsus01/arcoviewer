@@ -60,6 +60,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     // Base crop rect currently applied to layout math; preserved when user pans/zooms manually
     // so unchecking the "Recorte" button never causes the page to jump.
     private var layoutUsesCrop: Boolean = true
+    private var cropAxisLocked: Boolean = true
     private var toolState: InkToolState = InkToolState()
 
     private var zoomScale: Float = 1f
@@ -337,6 +338,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         renderedPages: Map<Int, RenderedPage>,
         strokesByPage: Map<Int, List<Stroke>>,
         toolState: InkToolState,
+        cropAxisLocked: Boolean,
     ) {
         val docChanged = this.documentKey != documentKey
         val modeChanged = this.readingMode != readingMode
@@ -345,6 +347,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         this.toolState = toolState
         this.renderedPages = renderedPages
         this.strokesByPage = strokesByPage
+        this.cropAxisLocked = cropAxisLocked
 
         if (docChanged || this.pageDimensions != pageDimensions) {
             cancelActiveInk()
@@ -717,17 +720,17 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                         }
 
                         if (dragMovedEnough) {
-                            panX += dx
                             if (readingMode == ReadingMode.SINGLE_PAGE) {
+                                panX += dx
                                 panY += dy
                                 onManualViewportAdjusted?.invoke()
                             } else {
+                                // When crop fit is active in continuous mode, lock horizontal drag for clean vertical rail scrolling.
+                                if (!cropAxisLocked) {
+                                    panX += dx
+                                }
                                 docScrollY = (docScrollY - dy).coerceIn(0f, maxContinuousScroll())
                                 updateReportedVisiblePage()
-                                // Vertical reading scroll preserves margin crop fit; horizontal drag breaks it.
-                                if (abs(panX) > 14f) {
-                                    onManualViewportAdjusted?.invoke()
-                                }
                             }
                             dryLayerView.invalidate()
                         }
