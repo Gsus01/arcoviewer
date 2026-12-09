@@ -307,6 +307,8 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
     init {
         setBackgroundColor(backgroundColorInt)
+        scaleDetector.isQuickScaleEnabled = false
+        scaleDetector.isStylusScaleEnabled = false
         addView(dryLayerView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(inProgressStrokesView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         inProgressStrokesView.addFinishedStrokesListener(finishedListener)

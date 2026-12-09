@@ -30,9 +30,9 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoFixNormal
 import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Palette
@@ -640,13 +640,13 @@ private fun TopScoreBar(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Crop,
-                        contentDescription = "Recorte automático",
+                        imageVector = Icons.Default.FitScreen,
+                        contentDescription = "Ajustar a la pantalla",
                         tint = if (cropFitted) Color(0xFFF59E0B) else Color(0xFFD4D4D8),
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "Recorte",
+                        text = "Ajustar",
                         color = if (cropFitted) Color(0xFFF59E0B) else Color(0xFFD4D4D8),
                         style = MaterialTheme.typography.labelMedium,
                     )
