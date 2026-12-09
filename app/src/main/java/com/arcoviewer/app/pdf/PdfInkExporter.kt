@@ -4,6 +4,8 @@ import android.graphics.Color
 import androidx.ink.brush.StockBrushes
 import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
+import com.arcoviewer.app.music.MusicSymbolAnnotation
+import com.arcoviewer.app.music.MusicSymbolRenderer
 import com.tom_roush.pdfbox.cos.COSArray
 import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSFloat
@@ -72,13 +74,16 @@ object PdfInkExporter {
     }
 
     /**
-     * Produces [destPdf] from [basePdf] with all [strokesByPage] embedded as standard PDF /Ink annotations.
+     * Produces [destPdf] from [basePdf] with all [strokesByPage] and [symbolsByPage] embedded as
+     * standard PDF annotations with explicit /AP /N vector appearance streams.
      * Existing non-ArcoViewer annotations on [basePdf] are left untouched.
      */
     suspend fun exportWithStrokes(
         basePdf: File,
         destPdf: File,
         strokesByPage: Map<Int, List<Stroke>>,
+        symbolsByPage: Map<Int, List<MusicSymbolAnnotation>> = emptyMap(),
+        symbolRenderer: MusicSymbolRenderer? = null,
     ) = withContext(Dispatchers.IO) {
         val tmp = File(destPdf.parentFile, "${destPdf.name}.export.tmp")
         try {
@@ -92,11 +97,18 @@ object PdfInkExporter {
                     annotations.removeAll { it.annotationName.orEmpty().startsWith(ANNOTATION_NAME_PREFIX) }
 
                     val pageStrokes = strokesByPage[pageIndex].orEmpty()
-                    if (pageStrokes.isEmpty()) continue
-
                     pageStrokes.forEachIndexed { strokeIdx, stroke ->
                         buildInkAnnotation(doc, page, stroke, pageIndex, strokeIdx)?.let { annot ->
                             annotations.add(annot)
+                        }
+                    }
+
+                    val pageSymbols = symbolsByPage[pageIndex].orEmpty()
+                    if (pageSymbols.isNotEmpty() && symbolRenderer != null) {
+                        pageSymbols.forEachIndexed { symIdx, symbol ->
+                            buildSymbolAnnotation(doc, page, symbol, symbolRenderer, pageIndex, symIdx)?.let { annot ->
+                                annotations.add(annot)
+                            }
                         }
                     }
                 }
@@ -108,6 +120,122 @@ object PdfInkExporter {
             if (tmp.exists()) tmp.delete()
             throw t
         }
+    }
+
+    private fun buildSymbolAnnotation(
+        doc: PDDocument,
+        page: PDPage,
+        symbol: MusicSymbolAnnotation,
+        renderer: MusicSymbolRenderer,
+        pageIndex: Int,
+        symbolIndex: Int,
+    ): PDAnnotationMarkup? {
+        val box = page.cropBox ?: page.mediaBox ?: return null
+        val rotation = page.rotation
+        val geom = renderer.extractGeometryForPdf(symbol)
+        if (geom.contours.isEmpty()) return null
+
+        val pdfContours = geom.contours.map { contour ->
+            contour.points.map { pt ->
+                PdfCoordinateConverter.canonicalToPdfPoint(
+                    canonicalX = pt.x,
+                    canonicalY = pt.y,
+                    boxLowerLeftX = box.lowerLeftX,
+                    boxLowerLeftY = box.lowerLeftY,
+                    boxWidth = box.width,
+                    boxHeight = box.height,
+                    rotationDegrees = rotation,
+                )
+            } to contour.closed
+        }
+
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for ((pts, _) in pdfContours) {
+            for (pt in pts) {
+                if (pt.x < minX) minX = pt.x
+                if (pt.x > maxX) maxX = pt.x
+                if (pt.y < minY) minY = pt.y
+                if (pt.y > maxY) maxY = pt.y
+            }
+        }
+        if (minX > maxX || minY > maxY) return null
+
+        val lineWidth = PdfCoordinateConverter.canonicalSizeToPdfPoints(
+            canonicalSize = geom.strokeWidth,
+            boxWidth = box.width,
+            boxHeight = box.height,
+            rotationDegrees = rotation,
+        )
+        val pad = if (geom.isFilled) 2f else lineWidth + 2f
+        val rect = PDRectangle(
+            minX - pad,
+            minY - pad,
+            (maxX - minX) + pad * 2f,
+            (maxY - minY) + pad * 2f,
+        )
+
+        val r = Color.red(symbol.colorArgb) / 255f
+        val g = Color.green(symbol.colorArgb) / 255f
+        val b = Color.blue(symbol.colorArgb) / 255f
+        val alpha = (Color.alpha(symbol.colorArgb) / 255f).coerceIn(0.15f, 1.0f)
+
+        val dict = COSDictionary().apply {
+            setItem(COSName.TYPE, COSName.ANNOT)
+            setItem(COSName.SUBTYPE, COSName.getPDFName("Stamp"))
+        }
+        val annot = PDAnnotationMarkup(dict)
+        annot.rectangle = rect
+        annot.annotationName = "${ANNOTATION_NAME_PREFIX}sym_p${pageIndex}_s${symbolIndex}"
+        annot.isPrinted = true
+        annot.color = PDColor(floatArrayOf(r, g, b), PDDeviceRGB.INSTANCE)
+        annot.constantOpacity = alpha
+
+        val stream = PDAppearanceStream(doc)
+        stream.bBox = PDRectangle(0f, 0f, rect.width, rect.height)
+        val gs = PDExtendedGraphicsState().apply {
+            strokingAlphaConstant = alpha
+            nonStrokingAlphaConstant = alpha
+        }
+        val resources = PDResources()
+        val gsName = resources.add(gs)
+        stream.resources = resources
+
+        val ox = rect.lowerLeftX
+        val oy = rect.lowerLeftY
+        val sb = StringBuilder(512)
+        sb.append("q\n")
+        sb.append("/").append(gsName.name).append(" gs\n")
+        if (geom.isFilled) {
+            sb.append(fmt(r)).append(' ').append(fmt(g)).append(' ').append(fmt(b)).append(" rg\n")
+        } else {
+            sb.append("1 J 1 j\n")
+            sb.append(fmt(lineWidth)).append(" w\n")
+            sb.append(fmt(r)).append(' ').append(fmt(g)).append(' ').append(fmt(b)).append(" RG\n")
+        }
+
+        for ((pts, closed) in pdfContours) {
+            if (pts.size < 2) continue
+            val first = pts.first()
+            sb.append(fmt(first.x - ox)).append(' ').append(fmt(first.y - oy)).append(" m\n")
+            for (i in 1 until pts.size) {
+                val p = pts[i]
+                sb.append(fmt(p.x - ox)).append(' ').append(fmt(p.y - oy)).append(" l\n")
+            }
+            if (closed) sb.append("h\n")
+        }
+        // Even-odd fill (`f*`) keeps inner holes in glyphs like 0, 4, p, #, b, ♮ hollow.
+        sb.append(if (geom.isFilled) "f*\nQ\n" else "S\nQ\n")
+
+        stream.cosObject.createOutputStream().use { out ->
+            out.write(sb.toString().toByteArray(Charsets.US_ASCII))
+        }
+        annot.appearance = PDAppearanceDictionary().apply {
+            setNormalAppearance(stream)
+        }
+        return annot
     }
 
     private fun buildInkAnnotation(

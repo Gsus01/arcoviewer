@@ -24,6 +24,8 @@ import androidx.ink.geometry.MutableVec
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke
 import androidx.input.motionprediction.MotionEventPredictor
+import com.arcoviewer.app.music.MusicSymbolAnnotation
+import com.arcoviewer.app.music.MusicSymbolRenderer
 import com.arcoviewer.app.pdf.ContinuousPageSlot
 import com.arcoviewer.app.pdf.CoordinateMapper
 import com.arcoviewer.app.pdf.CropRect
@@ -41,7 +43,7 @@ import kotlin.math.roundToInt
 @SuppressLint("ViewConstructor")
 class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
-    var onStrokesCommitted: ((pageIndex: Int, strokes: List<Stroke>) -> Unit)? = null
+    var onAnnotationsCommitted: ((pageIndex: Int, strokes: List<Stroke>, symbols: List<MusicSymbolAnnotation>, newlyAddedStrokes: List<Stroke>) -> Unit)? = null
     var onPreviousPage: (() -> Unit)? = null
     var onNextPage: (() -> Unit)? = null
     var onVisiblePageChanged: ((Int) -> Unit)? = null
@@ -50,17 +52,19 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     var onManualViewportAdjusted: (() -> Unit)? = null
 
     private var readingMode: ReadingMode = ReadingMode.CONTINUOUS
+    private var halfTurnActive: Boolean = false
     private var documentKey: String = ""
     private var pageDimensions: List<PageDimensions> = emptyList()
     private var continuousSlots: List<ContinuousPageSlot> = emptyList()
     private var renderedPages: Map<Int, RenderedPage> = emptyMap()
     private var strokesByPage: Map<Int, List<Stroke>> = emptyMap()
+    private var symbolsByPage: Map<Int, List<MusicSymbolAnnotation>> = emptyMap()
     private var currentSinglePageIndex: Int = 0
 
     // Base crop rect currently applied to layout math; preserved when user pans/zooms manually
     // so unchecking the "Recorte" button never causes the page to jump.
-    private var layoutUsesCrop: Boolean = true
-    private var cropAxisLocked: Boolean = true
+    private var layoutUsesCrop: Boolean = false
+    private var cropAxisLocked: Boolean = false
     private var toolState: InkToolState = InkToolState()
 
     private var zoomScale: Float = 1f
@@ -71,6 +75,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
     private val scroller = OverScroller(context)
     private val strokeRenderer = CanvasStrokeRenderer.create()
+    private val symbolRenderer = MusicSymbolRenderer(context)
     private val inProgressStrokesView = InProgressStrokesView(context)
     private val predictor = MotionEventPredictor.newInstance(inProgressStrokesView)
 
@@ -105,6 +110,11 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         style = Paint.Style.STROKE
         strokeWidth = 3f
     }
+    private val halfTurnDividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#DDF59E0B")
+        style = Paint.Style.STROKE
+        strokeWidth = 3.5f * context.resources.displayMetrics.density
+    }
 
     private val dryLayerView = object : View(context) {
         override fun computeScroll() {
@@ -121,7 +131,25 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             if (pageDimensions.isEmpty() || width <= 0 || height <= 0) return
 
             if (readingMode == ReadingMode.SINGLE_PAGE) {
-                drawPage(canvas, currentSinglePageIndex, computeSinglePageTransform(currentSinglePageIndex))
+                if (halfTurnActive && currentSinglePageIndex + 1 < pageDimensions.size) {
+                    val splitY = height * 0.5f
+                    val nextPageIdx = currentSinglePageIndex + 1
+
+                    // Top half shows upcoming page; bottom half keeps current page readable.
+                    canvas.save()
+                    canvas.clipRect(0f, 0f, width.toFloat(), splitY)
+                    drawPage(canvas, nextPageIdx, computeSinglePageTransform(nextPageIdx))
+                    canvas.restore()
+
+                    canvas.save()
+                    canvas.clipRect(0f, splitY, width.toFloat(), height.toFloat())
+                    drawPage(canvas, currentSinglePageIndex, computeSinglePageTransform(currentSinglePageIndex))
+                    canvas.restore()
+
+                    canvas.drawLine(0f, splitY, width.toFloat(), splitY, halfTurnDividerPaint)
+                } else {
+                    drawPage(canvas, currentSinglePageIndex, computeSinglePageTransform(currentSinglePageIndex))
+                }
             } else {
                 drawVisibleContinuousPages(canvas)
             }
@@ -183,12 +211,16 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         }
 
         val strokes = strokesByPage[pageIndex].orEmpty()
-        if (strokes.isNotEmpty()) {
+        val symbols = symbolsByPage[pageIndex].orEmpty()
+        if (strokes.isNotEmpty() || symbols.isNotEmpty()) {
             transform.toPageToViewMatrix(scratchMatrix)
             canvas.save()
             canvas.concat(scratchMatrix)
             for (stroke in strokes) {
                 strokeRenderer.draw(canvas, stroke, scratchMatrix)
+            }
+            for (symbol in symbols) {
+                symbolRenderer.draw(canvas, symbol)
             }
             canvas.restore()
         }
@@ -198,12 +230,13 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) {
             if (strokes.isEmpty()) return
             val targetPage = activeStrokePageIndex
+            val added = strokes.values.toList()
             val existing = strokesByPage[targetPage].orEmpty()
-            val updated = existing + strokes.values
+            val updated = existing + added
             strokesByPage = strokesByPage + (targetPage to updated)
             dryLayerView.invalidate()
             inProgressStrokesView.removeFinishedStrokes(strokes.keys)
-            onStrokesCommitted?.invoke(targetPage, updated)
+            onAnnotationsCommitted?.invoke(targetPage, updated, symbolsByPage[targetPage].orEmpty(), added)
         }
     }
 
@@ -321,21 +354,29 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     fun updateState(
         documentKey: String,
         readingMode: ReadingMode,
+        halfTurnActive: Boolean,
         pageDimensions: List<PageDimensions>,
         singlePageIndex: Int,
         renderedPages: Map<Int, RenderedPage>,
         strokesByPage: Map<Int, List<Stroke>>,
+        symbolsByPage: Map<Int, List<MusicSymbolAnnotation>>,
         toolState: InkToolState,
         cropAxisLocked: Boolean,
     ) {
         val docChanged = this.documentKey != documentKey
         val modeChanged = this.readingMode != readingMode
+        val halfTurnChanged = this.halfTurnActive != halfTurnActive
         val singlePageChanged = readingMode == ReadingMode.SINGLE_PAGE && this.currentSinglePageIndex != singlePageIndex
 
         this.toolState = toolState
         this.renderedPages = renderedPages
-        this.strokesByPage = strokesByPage
+        // Do not overwrite in-progress eraser edits if Compose recomposes mid-gesture (e.g. Drive sync status).
+        if (!isErasing) {
+            this.strokesByPage = strokesByPage
+            this.symbolsByPage = symbolsByPage
+        }
         this.cropAxisLocked = cropAxisLocked
+        this.halfTurnActive = halfTurnActive && readingMode == ReadingMode.SINGLE_PAGE
 
         if (docChanged || this.pageDimensions != pageDimensions) {
             cancelActiveInk()
@@ -367,12 +408,14 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             if (readingMode == ReadingMode.CONTINUOUS) {
                 scrollToPage(targetPage)
             }
-        } else if (singlePageChanged) {
+        } else if (singlePageChanged || halfTurnChanged) {
             cancelActiveInk()
             this.currentSinglePageIndex = singlePageIndex
-            this.zoomScale = 1f
-            this.panX = 0f
-            this.panY = 0f
+            if (singlePageChanged) {
+                this.zoomScale = 1f
+                this.panX = 0f
+                this.panY = 0f
+            }
         }
 
         dryLayerView.invalidate()
@@ -500,6 +543,9 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
     private fun findPageAtViewY(viewY: Float): Int {
         if (readingMode == ReadingMode.SINGLE_PAGE || continuousSlots.isEmpty()) {
+            if (halfTurnActive && currentSinglePageIndex + 1 < pageDimensions.size && viewY < height * 0.5f) {
+                return currentSinglePageIndex + 1
+            }
             return currentSinglePageIndex
         }
         var closestIdx = 0
@@ -617,6 +663,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         when (action) {
             MotionEvent.ACTION_DOWN -> {
                 scroller.forceFinished(true)
+                parent?.requestDisallowInterceptTouchEvent(true)
                 isErasing = true
                 dirtyErasedPages.clear()
                 lastErasePageIndex = pageIdx
@@ -648,7 +695,12 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (isErasing && dirtyErasedPages.isNotEmpty()) {
                     for (dirtyPage in dirtyErasedPages) {
-                        onStrokesCommitted?.invoke(dirtyPage, strokesByPage[dirtyPage].orEmpty())
+                        onAnnotationsCommitted?.invoke(
+                            dirtyPage,
+                            strokesByPage[dirtyPage].orEmpty(),
+                            symbolsByPage[dirtyPage].orEmpty(),
+                            emptyList(),
+                        )
                     }
                 }
                 isErasing = false
@@ -664,16 +716,28 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     }
 
     private fun eraseAtSegment(pageIndex: Int, x0: Float, y0: Float, x1: Float, y1: Float) {
-        val current = strokesByPage[pageIndex].orEmpty()
-        if (current.isEmpty()) return
-        val segment = MutableSegment(MutableVec(x0, y0), MutableVec(x1, y1))
-        val sweep = MutableParallelogram().populateFromSegmentAndPadding(segment, ERASER_RADIUS_PAGE)
-        val remaining = current.filterNot { stroke ->
-            stroke.shape.intersects(sweep, AffineTransform.IDENTITY)
+        val currentStrokes = strokesByPage[pageIndex].orEmpty()
+        if (currentStrokes.isNotEmpty()) {
+            val segment = MutableSegment(MutableVec(x0, y0), MutableVec(x1, y1))
+            val sweep = MutableParallelogram().populateFromSegmentAndPadding(segment, ERASER_RADIUS_PAGE)
+            val remainingStrokes = currentStrokes.filterNot { stroke ->
+                stroke.shape.intersects(sweep, AffineTransform.IDENTITY)
+            }
+            if (remainingStrokes.size != currentStrokes.size) {
+                strokesByPage = strokesByPage + (pageIndex to remainingStrokes)
+                dirtyErasedPages.add(pageIndex)
+            }
         }
-        if (remaining.size != current.size) {
-            strokesByPage = strokesByPage + (pageIndex to remaining)
-            dirtyErasedPages.add(pageIndex)
+
+        val currentSymbols = symbolsByPage[pageIndex].orEmpty()
+        if (currentSymbols.isNotEmpty()) {
+            val remainingSymbols = currentSymbols.filterNot { sym ->
+                symbolRenderer.intersectsEraserSegment(sym, x0, y0, x1, y1, ERASER_RADIUS_PAGE)
+            }
+            if (remainingSymbols.size != currentSymbols.size) {
+                symbolsByPage = symbolsByPage + (pageIndex to remainingSymbols)
+                dirtyErasedPages.add(pageIndex)
+            }
         }
     }
 
@@ -768,6 +832,6 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
     companion object {
         private val IDENTITY_MATRIX = Matrix()
-        private const val ERASER_RADIUS_PAGE = 14f
+        private const val ERASER_RADIUS_PAGE = 18f
     }
 }

@@ -11,7 +11,7 @@ data class PageStrokeEdit<T>(
 )
 
 class DocumentUndoHistory<T>(
-    private val maxStates: Int = 60,
+    private val maxStates: Int = 300,
 ) {
     private val undoStack = ArrayDeque<PageStrokeEdit<T>>()
     private val redoStack = ArrayDeque<PageStrokeEdit<T>>()

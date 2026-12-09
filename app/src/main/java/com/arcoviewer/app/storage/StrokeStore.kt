@@ -8,8 +8,10 @@ import androidx.ink.storage.encode
 import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInputBatch
 import com.arcoviewer.app.ink.InkToolState
+import com.arcoviewer.app.music.MusicSymbolAnnotation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -24,6 +26,8 @@ import java.io.FileOutputStream
  */
 class StrokeStore(private val context: Context) {
 
+    private val json = Json { ignoreUnknownKeys = true }
+
     private fun docDir(documentId: String): File = File(context.filesDir, "annotations/$documentId")
 
     private fun pageFile(documentId: String, pageIndex: Int): File {
@@ -31,6 +35,53 @@ class StrokeStore(private val context: Context) {
         if (!dir.exists()) dir.mkdirs()
         return File(dir, "page_$pageIndex.arco")
     }
+
+    private fun symbolsFile(documentId: String, pageIndex: Int): File {
+        val dir = docDir(documentId)
+        if (!dir.exists()) dir.mkdirs()
+        return File(dir, "page_$pageIndex.syms.json")
+    }
+
+    suspend fun loadPageSymbols(documentId: String, pageIndex: Int): List<MusicSymbolAnnotation> =
+        withContext(Dispatchers.IO) {
+            val file = symbolsFile(documentId, pageIndex)
+            if (!file.exists() || file.length() == 0L) return@withContext emptyList()
+            runCatching {
+                json.decodeFromString<List<MusicSymbolAnnotation>>(file.readText(Charsets.UTF_8))
+            }.getOrDefault(emptyList())
+        }
+
+    suspend fun savePageSymbols(
+        documentId: String,
+        pageIndex: Int,
+        symbols: List<MusicSymbolAnnotation>,
+    ) = withContext(Dispatchers.IO) {
+        val target = symbolsFile(documentId, pageIndex)
+        if (symbols.isEmpty()) {
+            if (target.exists()) target.delete()
+            return@withContext
+        }
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeText(json.encodeToString(symbols), Charsets.UTF_8)
+        if (target.exists()) target.delete()
+        tmp.renameTo(target)
+    }
+
+    suspend fun loadAllPageSymbols(documentId: String): Map<Int, List<MusicSymbolAnnotation>> =
+        withContext(Dispatchers.IO) {
+            val dir = docDir(documentId)
+            val files = dir.listFiles { f -> f.isFile && f.name.startsWith("page_") && f.name.endsWith(".syms.json") }
+                ?: return@withContext emptyMap()
+            val result = mutableMapOf<Int, List<MusicSymbolAnnotation>>()
+            for (file in files) {
+                val idx = file.name.removePrefix("page_").removeSuffix(".syms.json").toIntOrNull() ?: continue
+                val syms = loadPageSymbols(documentId, idx)
+                if (syms.isNotEmpty()) {
+                    result[idx] = syms
+                }
+            }
+            result
+        }
 
     suspend fun loadAllPages(documentId: String): Map<Int, List<Stroke>> = withContext(Dispatchers.IO) {
         val dir = docDir(documentId)
@@ -49,12 +100,16 @@ class StrokeStore(private val context: Context) {
 
     suspend fun hasAnyLocalStrokes(documentId: String): Boolean = withContext(Dispatchers.IO) {
         val dir = docDir(documentId)
-        dir.listFiles { f -> f.isFile && f.name.startsWith("page_") && f.name.endsWith(".arco") && f.length() > 0L }
-            ?.isNotEmpty() == true
+        dir.listFiles { f ->
+            f.isFile && f.name.startsWith("page_") &&
+                (f.name.endsWith(".arco") || f.name.endsWith(".syms.json")) &&
+                f.length() > 0L
+        }?.isNotEmpty() == true
     }
 
     /**
-     * Packs all page `.arco` files of a document into a single compact binary blob for appDataFolder backup.
+     * Packs all page `.arco` stroke files and `.syms.json` symbol files into one compact binary blob
+     * for Google Drive appDataFolder backup.
      */
     suspend fun exportDocumentBundle(documentId: String): ByteArray = withContext(Dispatchers.IO) {
         val dir = docDir(documentId)
@@ -66,12 +121,27 @@ class StrokeStore(private val context: Context) {
             ?.sortedBy { it.first }
             .orEmpty()
 
+        val symbolFiles = dir.listFiles { f -> f.isFile && f.name.startsWith("page_") && f.name.endsWith(".syms.json") }
+            ?.mapNotNull { file ->
+                val idx = file.name.removePrefix("page_").removeSuffix(".syms.json").toIntOrNull()
+                if (idx != null && file.length() > 0L) idx to file else null
+            }
+            ?.sortedBy { it.first }
+            .orEmpty()
+
         val baos = ByteArrayOutputStream()
         DataOutputStream(baos).use { out ->
             out.writeInt(BUNDLE_MAGIC)
-            out.writeInt(FORMAT_VERSION)
+            out.writeInt(BUNDLE_VERSION_V2)
             out.writeInt(pageFiles.size)
             for ((idx, file) in pageFiles) {
+                val bytes = file.readBytes()
+                out.writeInt(idx)
+                out.writeInt(bytes.size)
+                out.write(bytes)
+            }
+            out.writeInt(symbolFiles.size)
+            for ((idx, file) in symbolFiles) {
                 val bytes = file.readBytes()
                 out.writeInt(idx)
                 out.writeInt(bytes.size)
@@ -87,7 +157,9 @@ class StrokeStore(private val context: Context) {
             DataInputStream(ByteArrayInputStream(bundleBytes)).use { input ->
                 val magic = input.readInt()
                 val version = input.readInt()
-                if (magic != BUNDLE_MAGIC || version != FORMAT_VERSION) return@use false
+                if (magic != BUNDLE_MAGIC || (version != FORMAT_VERSION && version != BUNDLE_VERSION_V2)) {
+                    return@use false
+                }
 
                 val pageCount = input.readInt().coerceIn(0, 2000)
                 val dir = docDir(documentId).apply { mkdirs() }
@@ -102,6 +174,22 @@ class StrokeStore(private val context: Context) {
                     FileOutputStream(tmp).use { it.write(bytes) }
                     if (target.exists()) target.delete()
                     tmp.renameTo(target)
+                }
+
+                if (version >= BUNDLE_VERSION_V2) {
+                    val symPageCount = input.readInt().coerceIn(0, 2000)
+                    for (i in 0 until symPageCount) {
+                        val pageIndex = input.readInt()
+                        val len = input.readInt()
+                        if (len <= 0 || len > 5_000_000) continue
+                        val bytes = ByteArray(len)
+                        input.readFully(bytes)
+                        val target = File(dir, "page_$pageIndex.syms.json")
+                        val tmp = File(dir, "${target.name}.tmp")
+                        FileOutputStream(tmp).use { it.write(bytes) }
+                        if (target.exists()) target.delete()
+                        tmp.renameTo(target)
+                    }
                 }
                 true
             }
@@ -183,5 +271,6 @@ class StrokeStore(private val context: Context) {
         private const val MAGIC = 0x4152434F // "ARCO"
         private const val BUNDLE_MAGIC = 0x41524342 // "ARCB"
         private const val FORMAT_VERSION = 1
+        private const val BUNDLE_VERSION_V2 = 2
     }
 }
