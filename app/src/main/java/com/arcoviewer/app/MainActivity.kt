@@ -1480,13 +1480,14 @@ class MainActivity : ComponentActivity() {
         val docId = controller?.documentId ?: return
         val newPolys = newlyAddedStrokes.map { StrokeRasterizer.extractPoints(it) }.filter { it.isNotEmpty() }
         val newBounds = StrokeRasterizer.computeBounds(newPolys) ?: return
-        val colorArgb = uiState.toolState.activeColorArgb
-        val strokeWidth = uiState.toolState.activeSize
+        val colorArgb = newlyAddedStrokes.last().brush.colorIntArgb
+        val strokeWidth = newlyAddedStrokes.last().brush.size
 
         val existing = pendingRecogGroup
         if (existing != null &&
             existing.documentId == docId &&
             existing.pageIndex == pageIndex &&
+            existing.colorArgb == colorArgb &&
             existing.strokes.size + newlyAddedStrokes.size <= 5 &&
             StrokeRasterizer.isSpatiallyClose(existing.bounds, newBounds)
         ) {
