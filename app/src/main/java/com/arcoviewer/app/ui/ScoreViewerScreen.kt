@@ -353,14 +353,14 @@ fun SettingsDialog(
                     color = Color(0xFFF59E0B),
                 )
                 ReadingModeOption(
-                    title = "Modo continuo (libre)",
-                    subtitle = "Partituras seguidas como en Drive, scroll libre a media página y toque solo oculta/muestra controles.",
+                    title = "Continuo",
+                    subtitle = "Desplazamiento vertical continuo entre páginas.",
                     selected = readingMode == ReadingMode.CONTINUOUS,
                     onClick = { onReadingModeChange(ReadingMode.CONTINUOUS) },
                 )
                 ReadingModeOption(
                     title = "Página a página",
-                    subtitle = "Una página por pantalla; toque en bordes izquierdo/derecho o swipe pasa página.",
+                    subtitle = "Una página por vista con paso por bordes o deslizamiento.",
                     selected = readingMode == ReadingMode.SINGLE_PAGE,
                     onClick = { onReadingModeChange(ReadingMode.SINGLE_PAGE) },
                 )
@@ -475,7 +475,7 @@ private fun EmptyScoreState(
         )
         Spacer(Modifier.size(8.dp))
         Text(
-            text = "Selecciona una partitura desde tu biblioteca o abre un archivo PDF.",
+            text = "Abre un archivo PDF desde tu biblioteca.",
             style = MaterialTheme.typography.bodyMedium,
             color = Color(0xFFA1A1AA),
         )
@@ -552,7 +552,7 @@ private fun TopScoreBar(
                 )
                 if (driveCanEdit != null) {
                     Text(
-                        text = if (driveCanEdit) "Drive · Editable" else "Drive · Solo lectura (capa local)",
+                        text = if (driveCanEdit) "Drive · Editable" else "Drive · Solo lectura",
                         color = if (driveCanEdit) Color(0xFF93C5FD) else Color(0xFFA1A1AA),
                         style = MaterialTheme.typography.labelSmall,
                     )

@@ -105,21 +105,15 @@ fun ProgramOrderPopup(
                         tint = Color(0xFFF59E0B),
                         modifier = Modifier.size(22.dp),
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = folderName,
-                            color = Color(0xFFF4F4F5),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "Arrastra ≡ para ordenar · Toca para abrir",
-                            color = Color(0xFFA1A1AA),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
+                    Text(
+                        text = folderName,
+                        color = Color(0xFFF4F4F5),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                         Icon(
                             imageVector = Icons.Default.Close,

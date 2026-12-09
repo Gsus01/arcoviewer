@@ -145,6 +145,7 @@ fun LibraryScreen(
     onSyncCurrentFolder: () -> Unit,
     onOpenDriveItem: (DriveItemEntity) -> Unit,
     onToggleDriveFolderFavorite: (DriveItemEntity) -> Unit,
+    onSyncDriveSubfolder: (DriveItemEntity) -> Unit,
     onOpenLocalItem: (LocalBrowserItem) -> Unit,
     onToggleLocalFolderFavorite: (LocalBrowserItem) -> Unit,
     onCommitCurrentFolderOrder: (List<String>) -> Unit,
@@ -231,8 +232,10 @@ fun LibraryScreen(
                 items = state.currentDriveItems,
                 favoriteKeys = state.favoriteKeys,
                 openingFileId = state.openingFileId,
+                isSyncing = state.syncProgress != null,
                 onOpenItem = onOpenDriveItem,
-                onLongPressFolder = onToggleDriveFolderFavorite,
+                onToggleFavorite = onToggleDriveFolderFavorite,
+                onSyncFolder = onSyncDriveSubfolder,
             )
 
             is FolderCrumb.Local -> LocalFolderItemsContent(
@@ -240,7 +243,7 @@ fun LibraryScreen(
                 items = state.currentLocalItems,
                 favoriteKeys = state.favoriteKeys,
                 onOpenItem = onOpenLocalItem,
-                onLongPressFolder = onToggleLocalFolderFavorite,
+                onToggleFavorite = onToggleLocalFolderFavorite,
             )
         }
     }
@@ -354,7 +357,7 @@ private fun LibraryTopBar(
                     onDismissRequest = { addMenuExpanded = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Carpeta de Google Drive (URL)") },
+                        text = { Text("Carpeta de Google Drive") },
                         leadingIcon = { Icon(Icons.Default.AddLink, contentDescription = null) },
                         onClick = {
                             addMenuExpanded = false
@@ -362,7 +365,7 @@ private fun LibraryTopBar(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Carpeta local de la tablet") },
+                        text = { Text("Carpeta local") },
                         leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
                         onClick = {
                             addMenuExpanded = false
@@ -370,7 +373,7 @@ private fun LibraryTopBar(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Abrir archivo PDF suelto") },
+                        text = { Text("Archivo PDF") },
                         leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
                         onClick = {
                             addMenuExpanded = false
@@ -540,14 +543,14 @@ private fun LibraryHomeContent(
             )
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "Tu biblioteca de partituras",
+                text = "Biblioteca",
                 style = MaterialTheme.typography.titleLarge,
                 color = Color(0xFFF4F4F5),
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Añade carpetas de Google Drive o carpetas locales de la tablet para organizar tus conciertos y ensayos.",
+                text = "Añade carpetas de Google Drive o locales para empezar.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color(0xFFA1A1AA),
             )
@@ -586,64 +589,84 @@ private fun LibraryHomeContent(
                 SectionHeader("Carpetas favoritas")
             }
             items(favorites, key = { "fav_${it.key}" }) { fav ->
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFF232018),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .combinedClickable(
-                            onClick = { onOpenFavoriteFolder(fav) },
-                            onLongClick = { onRemoveFavoriteFolder(fav) },
-                        ),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                var menuExpanded by remember(fav.key) { mutableStateOf(false) }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFF232018),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = { onOpenFavoriteFolder(fav) },
+                                onLongClick = { menuExpanded = true },
+                            ),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Star,
-                            contentDescription = null,
-                            tint = Color(0xFFF59E0B),
-                            modifier = Modifier.size(26.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = fav.name,
-                                color = Color(0xFFF4F4F5),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val origin = if (fav.isDrive) "Drive" else "Local"
-                            val subtitle = if (fav.parentName.isNotBlank()) {
-                                "${fav.parentName} · $origin"
-                            } else {
-                                origin
-                            }
-                            Text(
-                                text = subtitle,
-                                color = Color(0xFFA1A1AA),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        if (fav.isDrive) {
-                            IconButton(onClick = { onSyncFavoriteFolder(fav) }, enabled = !isSyncing) {
-                                Icon(
-                                    imageVector = Icons.Default.CloudDownload,
-                                    contentDescription = "Sincronizar favorita offline",
-                                    tint = if (!isSyncing) Color(0xFFF59E0B) else Color(0xFF52525B),
-                                )
-                            }
-                        }
-                        IconButton(onClick = { onRemoveFavoriteFolder(fav) }) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.Star,
-                                contentDescription = "Quitar de favoritas",
-                                tint = Color(0x99F59E0B),
+                                contentDescription = null,
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(26.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = fav.name,
+                                    color = Color(0xFFF4F4F5),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val origin = if (fav.isDrive) "Drive" else "Local"
+                                val subtitle = if (fav.parentName.isNotBlank()) {
+                                    "${fav.parentName} · $origin"
+                                } else {
+                                    origin
+                                }
+                                Text(
+                                    text = subtitle,
+                                    color = Color(0xFFA1A1AA),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            if (fav.isDrive) {
+                                IconButton(onClick = { onSyncFavoriteFolder(fav) }, enabled = !isSyncing) {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDownload,
+                                        contentDescription = "Sincronizar offline",
+                                        tint = if (!isSyncing) Color(0xFFF59E0B) else Color(0xFF52525B),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        if (fav.isDrive) {
+                            DropdownMenuItem(
+                                text = { Text("Sincronizar offline") },
+                                leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) },
+                                enabled = !isSyncing,
+                                onClick = {
+                                    menuExpanded = false
+                                    onSyncFavoriteFolder(fav)
+                                },
                             )
                         }
+                        DropdownMenuItem(
+                            text = { Text("Quitar de favoritas") },
+                            leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onRemoveFavoriteFolder(fav)
+                            },
+                        )
                     }
                 }
             }
@@ -681,9 +704,9 @@ private fun LibraryHomeContent(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val syncText = if (folder.lastSyncedAtMs > 0L) {
-                                "Drive · Sincronizada ${formatTimestamp(folder.lastSyncedAtMs)}"
+                                "Sincronizada · ${formatTimestamp(folder.lastSyncedAtMs)}"
                             } else {
-                                "Drive · Sin sincronizar offline"
+                                "Sin sincronizar"
                             }
                             Text(
                                 text = syncText,
@@ -742,7 +765,7 @@ private fun LibraryHomeContent(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "Almacenamiento local · Siempre offline",
+                                text = "Local",
                                 color = Color(0xFFA1A1AA),
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -777,8 +800,10 @@ private fun DriveFolderItemsContent(
     items: List<DriveItemEntity>,
     favoriteKeys: Set<String>,
     openingFileId: String?,
+    isSyncing: Boolean,
     onOpenItem: (DriveItemEntity) -> Unit,
-    onLongPressFolder: (DriveItemEntity) -> Unit,
+    onToggleFavorite: (DriveItemEntity) -> Unit,
+    onSyncFolder: (DriveItemEntity) -> Unit,
 ) {
     if (items.isEmpty()) {
         EmptyFolderMessage()
@@ -793,13 +818,15 @@ private fun DriveFolderItemsContent(
         items(items, key = { it.fileId }) { item ->
             val isOpening = openingFileId == item.fileId
             val isFav = item.isFolder && favoriteKeys.contains("drive_${item.fileId}")
+            var menuExpanded by remember(item.fileId) { mutableStateOf(false) }
+
             val rowModifier = if (item.isFolder) {
                 Modifier
                     .fillMaxWidth()
                     .combinedClickable(
                         enabled = openingFileId == null,
                         onClick = { onOpenItem(item) },
-                        onLongClick = { onLongPressFolder(item) },
+                        onLongClick = { menuExpanded = true },
                     )
             } else {
                 Modifier
@@ -807,64 +834,91 @@ private fun DriveFolderItemsContent(
                     .clickable(enabled = openingFileId == null) { onOpenItem(item) }
             }
 
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0xFF1F1F24),
-                modifier = rowModifier,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF1F1F24),
+                    modifier = rowModifier,
                 ) {
-                    Icon(
-                        imageVector = if (item.isFolder) Icons.Default.Folder else Icons.Default.Description,
-                        contentDescription = null,
-                        tint = if (item.isFolder) Color(0xFFF59E0B) else Color(0xFF60A5FA),
-                        modifier = Modifier.size(26.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.name,
-                            color = Color(0xFFF4F4F5),
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (item.isFolder) Icons.Default.Folder else Icons.Default.Description,
+                            contentDescription = null,
+                            tint = if (item.isFolder) Color(0xFFF59E0B) else Color(0xFF60A5FA),
+                            modifier = Modifier.size(26.dp),
                         )
-                        if (item.isPdf) {
-                            Spacer(Modifier.height(4.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OfflineBadge(item.offlineStatus())
-                                PermissionBadge(canEdit = item.canEdit)
-                                if (item.sizeBytes > 0L) {
-                                    Text(
-                                        text = formatFileSize(item.sizeBytes),
-                                        color = Color(0xFF71717A),
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.name,
+                                color = Color(0xFFF4F4F5),
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (item.isPdf) {
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OfflineBadge(item.offlineStatus())
+                                    PermissionBadge(canEdit = item.canEdit)
+                                    if (item.sizeBytes > 0L) {
+                                        Text(
+                                            text = formatFileSize(item.sizeBytes),
+                                            color = Color(0xFF71717A),
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                    if (isOpening) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = Color(0xFFF59E0B),
-                        )
-                    } else if (item.isFolder) {
-                        if (isFav) {
-                            Icon(
-                                imageVector = Icons.Default.Star,
-                                contentDescription = "Favorita",
-                                tint = Color(0xFFF59E0B),
-                                modifier = Modifier.size(18.dp),
+                        if (isOpening) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = Color(0xFFF59E0B),
                             )
+                        } else if (item.isFolder) {
+                            if (isFav) {
+                                Icon(
+                                    imageVector = Icons.Default.Star,
+                                    contentDescription = "Favorita",
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF71717A))
                         }
-                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF71717A))
+                    }
+                }
+
+                if (item.isFolder) {
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (isFav) "Quitar de favoritas" else "Añadir a favoritas") },
+                            leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onToggleFavorite(item)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Sincronizar offline") },
+                            leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) },
+                            enabled = !isSyncing,
+                            onClick = {
+                                menuExpanded = false
+                                onSyncFolder(item)
+                            },
+                        )
                     }
                 }
             }
@@ -879,7 +933,7 @@ private fun LocalFolderItemsContent(
     items: List<LocalBrowserItem>,
     favoriteKeys: Set<String>,
     onOpenItem: (LocalBrowserItem) -> Unit,
-    onLongPressFolder: (LocalBrowserItem) -> Unit,
+    onToggleFavorite: (LocalBrowserItem) -> Unit,
 ) {
     if (items.isEmpty()) {
         EmptyFolderMessage()
@@ -893,12 +947,14 @@ private fun LocalFolderItemsContent(
     ) {
         items(items, key = { it.documentId }) { item ->
             val isFav = item.isFolder && favoriteKeys.contains("local_${treeUri}|${item.documentId}")
+            var menuExpanded by remember(item.documentId) { mutableStateOf(false) }
+
             val rowModifier = if (item.isFolder) {
                 Modifier
                     .fillMaxWidth()
                     .combinedClickable(
                         onClick = { onOpenItem(item) },
-                        onLongClick = { onLongPressFolder(item) },
+                        onLongClick = { menuExpanded = true },
                     )
             } else {
                 Modifier
@@ -906,48 +962,66 @@ private fun LocalFolderItemsContent(
                     .clickable { onOpenItem(item) }
             }
 
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0xFF1F1F24),
-                modifier = rowModifier,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF1F1F24),
+                    modifier = rowModifier,
                 ) {
-                    Icon(
-                        imageVector = if (item.isFolder) Icons.Default.Folder else Icons.Default.Description,
-                        contentDescription = null,
-                        tint = if (item.isFolder) Color(0xFF60A5FA) else Color(0xFFE4E4E7),
-                        modifier = Modifier.size(26.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.name,
-                            color = Color(0xFFF4F4F5),
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (item.isFolder) Icons.Default.Folder else Icons.Default.Description,
+                            contentDescription = null,
+                            tint = if (item.isFolder) Color(0xFF60A5FA) else Color(0xFFE4E4E7),
+                            modifier = Modifier.size(26.dp),
                         )
-                        if (!item.isFolder && item.sizeBytes > 0L) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = formatFileSize(item.sizeBytes),
-                                color = Color(0xFF71717A),
-                                style = MaterialTheme.typography.labelSmall,
+                                text = item.name,
+                                color = Color(0xFFF4F4F5),
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
+                            if (!item.isFolder && item.sizeBytes > 0L) {
+                                Text(
+                                    text = formatFileSize(item.sizeBytes),
+                                    color = Color(0xFF71717A),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                        if (item.isFolder) {
+                            if (isFav) {
+                                Icon(
+                                    imageVector = Icons.Default.Star,
+                                    contentDescription = "Favorita",
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF71717A))
                         }
                     }
-                    if (item.isFolder) {
-                        if (isFav) {
-                            Icon(
-                                imageVector = Icons.Default.Star,
-                                contentDescription = "Favorita",
-                                tint = Color(0xFFF59E0B),
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF71717A))
+                }
+
+                if (item.isFolder) {
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (isFav) "Quitar de favoritas" else "Añadir a favoritas") },
+                            leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onToggleFavorite(item)
+                            },
+                        )
                     }
                 }
             }
@@ -959,7 +1033,7 @@ private fun LocalFolderItemsContent(
 private fun EmptyFolderMessage() {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(
-            text = "No hay subcarpetas ni PDFs en esta carpeta.",
+            text = "Carpeta vacía",
             color = Color(0xFFA1A1AA),
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -1067,11 +1141,11 @@ private fun AddDriveUrlDialog(
     var input by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Añadir carpeta o PDF de Drive") },
+        title = { Text("Añadir desde Google Drive") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Pega la URL de la carpeta compartida de Google Drive (o de un PDF) para añadirla a tu biblioteca.",
+                    text = "Pega una URL o ID de carpeta o PDF de Google Drive.",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color(0xFFA1A1AA),
                 )

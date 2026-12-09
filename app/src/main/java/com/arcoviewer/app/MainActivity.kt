@@ -255,6 +255,11 @@ class MainActivity : ComponentActivity() {
                             },
                             onOpenDriveItem = { item -> handleOpenDriveItem(item) },
                             onToggleDriveFolderFavorite = { item -> toggleDriveFolderFavorite(item) },
+                            onSyncDriveSubfolder = { item ->
+                                if (item.isFolder) {
+                                    syncFolderTree(item.fileId, item.rootFolderId, null)
+                                }
+                            },
                             onOpenLocalItem = { item -> handleOpenLocalItem(item) },
                             onToggleLocalFolderFavorite = { item -> toggleLocalFolderFavorite(item) },
                             onCommitCurrentFolderOrder = { orderedIds ->
@@ -374,7 +379,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             if (libraryState.favoriteKeys.contains(key)) {
                 driveDao.deleteFavoriteFolder(key)
-                showLibraryInfo("\"${item.name}\" quitada de favoritas.")
+                showLibraryInfo("Quitada de favoritas")
             } else {
                 driveDao.upsertFavoriteFolder(
                     FavoriteFolderEntity(
@@ -387,7 +392,7 @@ class MainActivity : ComponentActivity() {
                         addedAtMs = System.currentTimeMillis(),
                     ),
                 )
-                showLibraryInfo("\"${item.name}\" añadida a carpetas favoritas.")
+                showLibraryInfo("Añadida a favoritas")
             }
         }
     }
@@ -400,7 +405,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             if (libraryState.favoriteKeys.contains(key)) {
                 driveDao.deleteFavoriteFolder(key)
-                showLibraryInfo("\"${item.name}\" quitada de favoritas.")
+                showLibraryInfo("Quitada de favoritas")
             } else {
                 driveDao.upsertFavoriteFolder(
                     FavoriteFolderEntity(
@@ -413,7 +418,7 @@ class MainActivity : ComponentActivity() {
                         addedAtMs = System.currentTimeMillis(),
                     ),
                 )
-                showLibraryInfo("\"${item.name}\" añadida a carpetas favoritas.")
+                showLibraryInfo("Añadida a favoritas")
             }
         }
     }
@@ -421,7 +426,7 @@ class MainActivity : ComponentActivity() {
     private fun removeFavoriteFolder(fav: FavoriteFolderEntity) {
         lifecycleScope.launch {
             driveDao.deleteFavoriteFolder(fav.key)
-            showLibraryInfo("\"${fav.name}\" quitada de favoritas.")
+            showLibraryInfo("Quitada de favoritas")
         }
     }
 
@@ -491,7 +496,7 @@ class MainActivity : ComponentActivity() {
                 addedAtMs = System.currentTimeMillis(),
             )
             driveDao.upsertLocalFolder(entity)
-            showLibraryInfo("Carpeta local \"$name\" añadida.")
+            showLibraryInfo("Carpeta \"$name\" añadida")
             openLocalFolder(entity)
         }
     }
@@ -532,7 +537,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             driveDao.deleteLocalFavoritesByRoot(folder.treeUri)
             driveDao.deleteLocalFolder(folder.treeUri)
-            showLibraryInfo("Carpeta \"${folder.name}\" quitada de la biblioteca.")
+            showLibraryInfo("Carpeta eliminada")
         }
     }
 
@@ -730,7 +735,7 @@ class MainActivity : ComponentActivity() {
                 try {
                     driveRepository.refreshFolder(outcome.accessToken, crumb.folderId, crumb.rootFolderId, crumb.resourceKey)
                 } catch (_: IOException) {
-                    showLibraryInfo("Modo sin conexión: mostrando caché local.")
+                    showLibraryInfo("Sin conexión · caché local")
                 } catch (err: DriveApiException) {
                     setLibraryError(err.message)
                 } finally {
@@ -765,9 +770,9 @@ class MainActivity : ComponentActivity() {
                     libraryState = libraryState.copy(syncProgress = progress)
                 }
                 val summary = if (downloaded == 0) {
-                    "Todo ya estaba al día para uso sin conexión."
+                    "Todo actualizado"
                 } else {
-                    "Sincronización completada ($downloaded partituras descargadas)."
+                    "Sincronizadas ($downloaded descargadas)"
                 }
                 libraryState = libraryState.copy(syncProgress = null)
                 showLibraryInfo(summary)
@@ -869,7 +874,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             driveDao.deleteDriveFavoritesByRoot(folder.folderId)
             driveRepository.unpinFolder(folder.folderId)
-            showLibraryInfo("Carpeta \"${folder.name}\" quitada de la biblioteca.")
+            showLibraryInfo("Carpeta eliminada")
         }
     }
 
