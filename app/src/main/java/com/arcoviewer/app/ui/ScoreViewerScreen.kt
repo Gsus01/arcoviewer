@@ -1,0 +1,958 @@
+package com.arcoviewer.app.ui
+
+import android.graphics.Color as AndroidColor
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AutoFixNormal
+import androidx.compose.material.icons.filled.BorderColor
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.ink.strokes.Stroke
+import com.arcoviewer.app.ink.InkTool
+import com.arcoviewer.app.ink.InkToolState
+import com.arcoviewer.app.ink.ScoreAnnotationView
+import com.arcoviewer.app.pdf.PageDimensions
+import com.arcoviewer.app.pdf.ReadingMode
+import com.arcoviewer.app.pdf.RenderedPage
+
+data class ScoreViewerUiState(
+    val documentId: String = "",
+    val title: String = "",
+    val pageIndex: Int = 0,
+    val pageCount: Int = 0,
+    val pageDimensions: List<PageDimensions> = emptyList(),
+    val renderedPages: Map<Int, RenderedPage> = emptyMap(),
+    val strokesByPage: Map<Int, List<Stroke>> = emptyMap(),
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val readingMode: ReadingMode = ReadingMode.CONTINUOUS,
+    val cropFitted: Boolean = true,
+    val cropCommandSeq: Int = 0,
+    val cropCommandValue: Boolean = true,
+    val toolbarVisible: Boolean = false,
+    val settingsOpen: Boolean = false,
+    val toolState: InkToolState = InkToolState(),
+    val errorMessage: String? = null,
+)
+
+private enum class ActivePopover {
+    NONE,
+    COLOR,
+    SIZE,
+}
+
+@Composable
+fun ScoreViewerScreen(
+    state: ScoreViewerUiState,
+    onViewCreated: (ScoreAnnotationView) -> Unit,
+    onOpenPdf: () -> Unit,
+    onOpenSampleScore: () -> Unit,
+    onPreviousPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onVisiblePageChanged: (Int) -> Unit,
+    onRequestPage: (Int) -> Unit,
+    onToggleToolbar: () -> Unit,
+    onToggleAutoCrop: () -> Unit,
+    onManualViewportAdjusted: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onCloseSettings: () -> Unit,
+    onReadingModeChange: (ReadingMode) -> Unit,
+    onToolStateChange: (InkToolState) -> Unit,
+    onStrokesCommitted: (Int, List<Stroke>) -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onClearCurrentPage: () -> Unit,
+) {
+    var activePopover by remember { mutableStateOf(ActivePopover.NONE) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF141416)),
+    ) {
+        if (state.pageCount == 0) {
+            EmptyScoreState(
+                errorMessage = state.errorMessage,
+                onOpenPdf = onOpenPdf,
+                onOpenSampleScore = onOpenSampleScore,
+            )
+            return
+        }
+
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                ScoreAnnotationView(ctx).apply {
+                    tag = 0
+                    onViewCreated(this)
+                }
+            },
+            update = { view ->
+                view.onStrokesCommitted = onStrokesCommitted
+                view.onPreviousPage = onPreviousPage
+                view.onNextPage = onNextPage
+                view.onVisiblePageChanged = onVisiblePageChanged
+                view.onRequestPage = onRequestPage
+                view.onManualViewportAdjusted = onManualViewportAdjusted
+                view.onToggleToolbar = {
+                    activePopover = ActivePopover.NONE
+                    onToggleToolbar()
+                }
+                view.updateState(
+                    documentKey = state.documentId,
+                    readingMode = state.readingMode,
+                    pageDimensions = state.pageDimensions,
+                    singlePageIndex = state.pageIndex,
+                    renderedPages = state.renderedPages,
+                    strokesByPage = state.strokesByPage,
+                    toolState = state.toolState,
+                    cropAxisLocked = state.cropFitted,
+                )
+
+                val appliedSeq = (view.tag as? Int) ?: 0
+                if (appliedSeq != state.cropCommandSeq) {
+                    view.tag = state.cropCommandSeq
+                    view.applyCropFit(state.cropCommandValue)
+                }
+            },
+        )
+
+        // Subtle page counter always visible in bottom-right corner.
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(12.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = Color(0x88141416),
+        ) {
+            Text(
+                text = "${state.pageIndex + 1} / ${state.pageCount}",
+                color = Color(0xFFE4E4E7),
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
+
+        // Compact floating handle when toolbars are hidden.
+        AnimatedVisibility(
+            visible = !state.toolbarVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(10.dp),
+        ) {
+            CollapsedToolPill(
+                toolState = state.toolState,
+                onClick = onToggleToolbar,
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.toolbarVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth(),
+        ) {
+            TopScoreBar(
+                title = state.title,
+                cropFitted = state.cropFitted,
+                onOpenPdf = onOpenPdf,
+                onToggleAutoCrop = onToggleAutoCrop,
+                onOpenSettings = {
+                    activePopover = ActivePopover.NONE
+                    onOpenSettings()
+                },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.toolbarVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 20.dp, start = 16.dp, end = 16.dp),
+        ) {
+            val currentPageStrokes = state.strokesByPage[state.pageIndex].orEmpty()
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                AnimatedVisibility(visible = activePopover == ActivePopover.COLOR) {
+                    ColorPickerPopover(
+                        currentOpaqueArgb = state.toolState.activeColorArgb or 0xFF000000.toInt(),
+                        onColorSelected = { rgb ->
+                            onToolStateChange(state.toolState.withActiveColor(rgb))
+                        },
+                        onClose = { activePopover = ActivePopover.NONE },
+                    )
+                }
+
+                AnimatedVisibility(visible = activePopover == ActivePopover.SIZE && state.toolState.tool != InkTool.ERASER) {
+                    StrokeSizePopover(
+                        toolState = state.toolState,
+                        onSizeChange = { onToolStateChange(state.toolState.withActiveSize(it)) },
+                        onClose = { activePopover = ActivePopover.NONE },
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                InkToolbar(
+                    toolState = state.toolState,
+                    canUndo = state.canUndo,
+                    canRedo = state.canRedo,
+                    hasStrokes = currentPageStrokes.isNotEmpty(),
+                    activePopover = activePopover,
+                    onToolStateChange = { updated ->
+                        if (updated.tool == InkTool.ERASER && activePopover == ActivePopover.SIZE) {
+                            activePopover = ActivePopover.NONE
+                        }
+                        onToolStateChange(updated)
+                    },
+                    onToggleColorPicker = {
+                        activePopover = if (activePopover == ActivePopover.COLOR) ActivePopover.NONE else ActivePopover.COLOR
+                    },
+                    onToggleSizePicker = {
+                        activePopover = if (activePopover == ActivePopover.SIZE) ActivePopover.NONE else ActivePopover.SIZE
+                    },
+                    onUndo = onUndo,
+                    onRedo = onRedo,
+                    onClearPage = onClearCurrentPage,
+                    onHideToolbar = {
+                        activePopover = ActivePopover.NONE
+                        onToggleToolbar()
+                    },
+                )
+            }
+        }
+
+        if (state.settingsOpen) {
+            SettingsDialog(
+                readingMode = state.readingMode,
+                onReadingModeChange = onReadingModeChange,
+                onOpenSampleScore = {
+                    onCloseSettings()
+                    onOpenSampleScore()
+                },
+                onDismiss = onCloseSettings,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsDialog(
+    readingMode: ReadingMode,
+    onReadingModeChange: (ReadingMode) -> Unit,
+    onOpenSampleScore: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ajustes") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Modo de lectura",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color(0xFFF59E0B),
+                )
+                ReadingModeOption(
+                    title = "Modo continuo (libre)",
+                    subtitle = "Partituras seguidas como en Drive, scroll libre a media página y toque solo oculta/muestra controles.",
+                    selected = readingMode == ReadingMode.CONTINUOUS,
+                    onClick = { onReadingModeChange(ReadingMode.CONTINUOUS) },
+                )
+                ReadingModeOption(
+                    title = "Página a página",
+                    subtitle = "Una página por pantalla; toque en bordes izquierdo/derecho o swipe pasa página.",
+                    selected = readingMode == ReadingMode.SINGLE_PAGE,
+                    onClick = { onReadingModeChange(ReadingMode.SINGLE_PAGE) },
+                )
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(
+                    onClick = onOpenSampleScore,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Abrir partitura de prueba")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cerrar")
+            }
+        },
+    )
+}
+
+@Composable
+private fun ReadingModeOption(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) Color(0x22F59E0B) else Color(0x18FFFFFF),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(selected = selected, onClick = onClick)
+            Spacer(Modifier.width(4.dp))
+            Column {
+                Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color(0xFFA1A1AA))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsedToolPill(
+    toolState: InkToolState,
+    onClick: () -> Unit,
+) {
+    val activeIcon = when (toolState.tool) {
+        InkTool.PEN -> Icons.Default.Edit
+        InkTool.HIGHLIGHTER -> Icons.Default.BorderColor
+        InkTool.ERASER -> Icons.Default.AutoFixNormal
+    }
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = Color(0xAA18181B),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = activeIcon,
+                contentDescription = "Mostrar controles",
+                tint = Color(0xFFF59E0B),
+                modifier = Modifier.size(16.dp),
+            )
+            if (toolState.tool != InkTool.ERASER) {
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(Color(toolState.activeColorArgb or 0xFF000000.toInt()))
+                        .border(1.dp, Color(0x88FFFFFF), CircleShape),
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.Tune,
+                contentDescription = "Abrir barra",
+                tint = Color(0xFFD4D4D8),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyScoreState(
+    errorMessage: String?,
+    onOpenPdf: () -> Unit,
+    onOpenSampleScore: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = Icons.Default.LibraryMusic,
+            contentDescription = null,
+            tint = Color(0xFFF59E0B),
+            modifier = Modifier.size(64.dp),
+        )
+        Spacer(Modifier.size(16.dp))
+        Text(
+            text = "ArcoViewer",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = Color(0xFFF4F4F5),
+        )
+        Spacer(Modifier.size(8.dp))
+        Text(
+            text = "Abre un PDF de partitura o prueba directamente con la partitura de ensayo.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color(0xFFA1A1AA),
+        )
+        if (errorMessage != null) {
+            Spacer(Modifier.size(12.dp))
+            Text(
+                text = errorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFF87171),
+            )
+        }
+        Spacer(Modifier.size(24.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = onOpenPdf) {
+                Icon(Icons.Default.FolderOpen, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Abrir PDF")
+            }
+            OutlinedButton(onClick = onOpenSampleScore) {
+                Icon(Icons.Default.LibraryMusic, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Partitura de prueba")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopScoreBar(
+    title: String,
+    cropFitted: Boolean,
+    onOpenPdf: () -> Unit,
+    onToggleAutoCrop: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    Surface(
+        color = Color(0xDD18181B),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = title,
+                color = Color(0xFFF4F4F5),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (cropFitted) Color(0x33F59E0B) else Color(0x333F3F46),
+                modifier = Modifier.clickable(onClick = onToggleAutoCrop),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Crop,
+                        contentDescription = "Recorte automático",
+                        tint = if (cropFitted) Color(0xFFF59E0B) else Color(0xFFD4D4D8),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Recorte",
+                        color = if (cropFitted) Color(0xFFF59E0B) else Color(0xFFD4D4D8),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0x333F3F46),
+                modifier = Modifier.clickable(onClick = onOpenPdf),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FolderOpen,
+                        contentDescription = "Abrir PDF",
+                        tint = Color(0xFFE4E4E7),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Abrir PDF",
+                        color = Color(0xFFE4E4E7),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "Ajustes",
+                    tint = Color(0xFFE4E4E7),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InkToolbar(
+    toolState: InkToolState,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    hasStrokes: Boolean,
+    activePopover: ActivePopover,
+    onToolStateChange: (InkToolState) -> Unit,
+    onToggleColorPicker: () -> Unit,
+    onToggleSizePicker: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onClearPage: () -> Unit,
+    onHideToolbar: () -> Unit,
+) {
+    val isHighlighter = toolState.tool == InkTool.HIGHLIGHTER
+    val quickColors = if (isHighlighter) InkToolState.HIGHLIGHTER_QUICK_COLORS else InkToolState.PEN_QUICK_COLORS
+    val activeRgb = toolState.activeColorArgb and 0x00FFFFFF
+    val isCustomColor = quickColors.none { (it and 0x00FFFFFF) == activeRgb }
+
+    val sizeRange = if (isHighlighter) {
+        InkToolState.MIN_HIGHLIGHTER_SIZE..InkToolState.MAX_HIGHLIGHTER_SIZE
+    } else {
+        InkToolState.MIN_PEN_SIZE..InkToolState.MAX_PEN_SIZE
+    }
+    val normalizedSize = ((toolState.activeSize - sizeRange.start) / (sizeRange.endInclusive - sizeRange.start))
+        .coerceIn(0f, 1f)
+    val previewDotDp = (5f + normalizedSize * 12f).dp
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = Color(0xEB18181B),
+        tonalElevation = 6.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            ToolToggleIcon(
+                icon = Icons.Default.Edit,
+                contentDescription = "Lápiz",
+                selected = toolState.tool == InkTool.PEN,
+                onClick = { onToolStateChange(toolState.withTool(InkTool.PEN)) },
+            )
+            ToolToggleIcon(
+                icon = Icons.Default.BorderColor,
+                contentDescription = "Subrayador",
+                selected = toolState.tool == InkTool.HIGHLIGHTER,
+                onClick = { onToolStateChange(toolState.withTool(InkTool.HIGHLIGHTER)) },
+            )
+            ToolToggleIcon(
+                icon = Icons.Default.AutoFixNormal,
+                contentDescription = "Goma",
+                selected = toolState.tool == InkTool.ERASER,
+                onClick = { onToolStateChange(toolState.withTool(InkTool.ERASER)) },
+            )
+
+            ToolbarDivider()
+
+            quickColors.forEach { argb ->
+                ColorDot(
+                    color = Color(argb or 0xFF000000.toInt()),
+                    selected = (argb and 0x00FFFFFF) == activeRgb && toolState.tool != InkTool.ERASER,
+                    onClick = { onToolStateChange(toolState.withActiveColor(argb)) },
+                )
+            }
+
+            // Custom color picker trigger.
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isCustomColor && toolState.tool != InkTool.ERASER) {
+                            Color(toolState.activeColorArgb or 0xFF000000.toInt())
+                        } else {
+                            Color(0xFF27272A)
+                        },
+                    )
+                    .border(
+                        width = if (activePopover == ActivePopover.COLOR || isCustomColor) 2.5.dp else 1.5.dp,
+                        brush = Brush.sweepGradient(
+                            listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red),
+                        ),
+                        shape = CircleShape,
+                    )
+                    .clickable(onClick = onToggleColorPicker),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!isCustomColor || toolState.tool == InkTool.ERASER) {
+                    Icon(
+                        imageVector = Icons.Default.Palette,
+                        contentDescription = "Selector de color",
+                        tint = Color(0xFFE4E4E7),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+
+            // Stroke thickness popover trigger (hidden when erasing).
+            if (toolState.tool != InkTool.ERASER) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(if (activePopover == ActivePopover.SIZE) Color(0x33F59E0B) else Color(0xFF27272A))
+                        .border(
+                            width = 1.dp,
+                            color = if (activePopover == ActivePopover.SIZE) Color(0xFFF59E0B) else Color(0xFF3F3F46),
+                            shape = CircleShape,
+                        )
+                        .clickable(onClick = onToggleSizePicker),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(previewDotDp)
+                            .clip(CircleShape)
+                            .background(Color(toolState.activeColorArgb or 0xFF000000.toInt())),
+                    )
+                }
+            }
+
+            ToolbarDivider()
+
+            IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Undo,
+                    contentDescription = "Deshacer",
+                    tint = if (canUndo) Color(0xFFF4F4F5) else Color(0xFF52525B),
+                )
+            }
+            IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Redo,
+                    contentDescription = "Rehacer",
+                    tint = if (canRedo) Color(0xFFF4F4F5) else Color(0xFF52525B),
+                )
+            }
+            IconButton(onClick = onClearPage, enabled = hasStrokes, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    Icons.Default.DeleteSweep,
+                    contentDescription = "Borrar página",
+                    tint = if (hasStrokes) Color(0xFFF87171) else Color(0xFF52525B),
+                )
+            }
+
+            ToolbarDivider()
+
+            ToolToggleIcon(
+                icon = Icons.Default.TouchApp,
+                contentDescription = "Permitir dibujar con dedo",
+                selected = toolState.allowFingerDrawing,
+                onClick = { onToolStateChange(toolState.copy(allowFingerDrawing = !toolState.allowFingerDrawing)) },
+            )
+            IconButton(onClick = onHideToolbar, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Ocultar barra",
+                    tint = Color(0xFFA1A1AA),
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun StrokeSizePopover(
+    toolState: InkToolState,
+    onSizeChange: (Float) -> Unit,
+    onClose: () -> Unit,
+) {
+    val isHighlighter = toolState.tool == InkTool.HIGHLIGHTER
+    val sizeRange = if (isHighlighter) {
+        InkToolState.MIN_HIGHLIGHTER_SIZE..InkToolState.MAX_HIGHLIGHTER_SIZE
+    } else {
+        InkToolState.MIN_PEN_SIZE..InkToolState.MAX_PEN_SIZE
+    }
+    val normalized = ((toolState.activeSize - sizeRange.start) / (sizeRange.endInclusive - sizeRange.start))
+        .coerceIn(0f, 1f)
+    val previewDp = (5f + normalized * 18f).dp
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xF518181B),
+        tonalElevation = 8.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 260.dp, max = 340.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = if (isHighlighter) "Grosor subrayador" else "Grosor lápiz",
+                    color = Color(0xFFF4F4F5),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                IconButton(onClick = onClose, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = Color(0xFFA1A1AA), modifier = Modifier.size(16.dp))
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier.size(26.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(previewDp)
+                            .clip(CircleShape)
+                            .background(Color(toolState.activeColorArgb or 0xFF000000.toInt())),
+                    )
+                }
+                Slider(
+                    value = toolState.activeSize,
+                    onValueChange = onSizeChange,
+                    valueRange = sizeRange,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(28.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color(0xFFF59E0B),
+                        activeTrackColor = Color(0xFFF59E0B),
+                        inactiveTrackColor = Color(0xFF3F3F46),
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun ColorPickerPopover(
+    currentOpaqueArgb: Int,
+    onColorSelected: (Int) -> Unit,
+    onClose: () -> Unit,
+) {
+    val initialHsv = remember(currentOpaqueArgb) {
+        FloatArray(3).also { AndroidColor.colorToHSV(currentOpaqueArgb, it) }
+    }
+    var hue by remember(currentOpaqueArgb) { mutableFloatStateOf(initialHsv[0]) }
+    var saturation by remember(currentOpaqueArgb) { mutableFloatStateOf(initialHsv[1].coerceAtLeast(0.15f)) }
+    var brightness by remember(currentOpaqueArgb) { mutableFloatStateOf(initialHsv[2].coerceAtLeast(0.15f)) }
+
+    val swatches = listOf(
+        0xFF1A1A1A.toInt(), 0xFF52525B.toInt(), 0xFFD32F2F.toInt(), 0xFFE65100.toInt(),
+        0xFFFBC02D.toInt(), 0xFF2E7D32.toInt(), 0xFF00838F.toInt(), 0xFF1565C0.toInt(),
+        0xFF6A1B9A.toInt(), 0xFFC2185B.toInt(),
+    )
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xF518181B),
+        tonalElevation = 8.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 360.dp)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Color",
+                    color = Color(0xFFF4F4F5),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = Color(0xFFA1A1AA), modifier = Modifier.size(16.dp))
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                swatches.forEach { argb ->
+                    ColorDot(
+                        color = Color(argb),
+                        selected = (argb and 0x00FFFFFF) == (currentOpaqueArgb and 0x00FFFFFF),
+                        onClick = { onColorSelected(argb) },
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red),
+                        ),
+                    ),
+            )
+            Slider(
+                value = hue,
+                onValueChange = {
+                    hue = it
+                    val effectiveSat = if (saturation < 0.25f) 0.85f else saturation
+                    saturation = effectiveSat
+                    onColorSelected(AndroidColor.HSVToColor(floatArrayOf(hue, effectiveSat, brightness)))
+                },
+                valueRange = 0f..360f,
+                modifier = Modifier.height(26.dp),
+            )
+
+            Slider(
+                value = brightness,
+                onValueChange = {
+                    brightness = it
+                    onColorSelected(AndroidColor.HSVToColor(floatArrayOf(hue, saturation, brightness)))
+                },
+                valueRange = 0.08f..1f,
+                modifier = Modifier.height(26.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToolToggleIcon(
+    icon: ImageVector,
+    contentDescription: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(if (selected) Color(0x33F59E0B) else Color.Transparent)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (selected) Color(0xFFF59E0B) else Color(0xFFE4E4E7),
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun ColorDot(
+    color: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .border(
+                width = if (selected) 2.5.dp else 1.dp,
+                color = if (selected) Color(0xFFF59E0B) else Color(0xFF52525B),
+                shape = CircleShape,
+            )
+            .padding(4.dp)
+            .clip(CircleShape)
+            .background(color)
+            .clickable(onClick = onClick),
+    )
+}
+
+@Composable
+private fun ToolbarDivider() {
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 2.dp)
+            .size(width = 1.dp, height = 22.dp)
+            .background(Color(0xFF3F3F46)),
+    )
+}
