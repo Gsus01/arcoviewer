@@ -3,6 +3,7 @@ package com.arcoviewer.app.drive
 import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
+import android.util.Log
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
@@ -56,8 +57,17 @@ class DriveAuthManager(private val context: Context) {
                     if (result.hasResolution() && pendingIntent != null) {
                         cont.resume(DriveAuthOutcome.NeedsConsent(pendingIntent.intentSender))
                     } else {
+                        val granted = result.grantedScopes
+                        Log.d("ArcoDrive", "Granted scopes (silent): $granted")
                         val token = result.accessToken
-                        if (!token.isNullOrBlank()) {
+                        if (!granted.contains(SCOPE_DRIVE)) {
+                            clearCachedToken()
+                            cont.resume(
+                                DriveAuthOutcome.Failed(
+                                    "Falta marcar la casilla de acceso a Google Drive en la pantalla de permisos de Google.",
+                                ),
+                            )
+                        } else if (!token.isNullOrBlank()) {
                             cacheToken(token)
                             cont.resume(DriveAuthOutcome.Authorized(token))
                         } else {
@@ -75,6 +85,11 @@ class DriveAuthManager(private val context: Context) {
     fun parseConsentResult(data: Intent?): Result<String> {
         return runCatching {
             val result = Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data)
+            val granted = result.grantedScopes
+            Log.d("ArcoDrive", "Granted scopes (consent): $granted")
+            if (!granted.contains(SCOPE_DRIVE)) {
+                error("No se concedió el permiso de Google Drive. Vuelve a pulsar Conectar y marca la casilla de Google Drive.")
+            }
             val token = result.accessToken
             if (token.isNullOrBlank()) {
                 error("No se obtuvo token tras el consentimiento.")
@@ -103,9 +118,11 @@ class DriveAuthManager(private val context: Context) {
 
     companion object {
         private const val TOKEN_TTL_MS = 45L * 60L * 1000L // Refresh proactively before 60-min expiry.
+        private const val SCOPE_DRIVE = "https://www.googleapis.com/auth/drive"
+        private const val SCOPE_APPDATA = "https://www.googleapis.com/auth/drive.appdata"
         private val REQUIRED_SCOPES = listOf(
-            Scope("https://www.googleapis.com/auth/drive"),
-            Scope("https://www.googleapis.com/auth/drive.appdata"),
+            Scope(SCOPE_DRIVE),
+            Scope(SCOPE_APPDATA),
         )
     }
 }

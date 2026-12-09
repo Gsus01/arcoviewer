@@ -16,6 +16,13 @@ data class PinnedFolderEntity(
     val lastSyncedAtMs: Long = 0L,
 )
 
+@Entity(tableName = "local_folders")
+data class LocalFolderEntity(
+    @PrimaryKey val treeUri: String,
+    val name: String,
+    val addedAtMs: Long,
+)
+
 @Entity(
     tableName = "drive_items",
     indices = [Index("parentId"), Index("rootFolderId")],

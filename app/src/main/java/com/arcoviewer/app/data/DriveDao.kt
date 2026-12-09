@@ -54,4 +54,13 @@ interface DriveDao {
 
     @Query("DELETE FROM drive_items WHERE rootFolderId = :rootFolderId")
     suspend fun deleteItemsByRoot(rootFolderId: String)
+
+    @Query("SELECT * FROM local_folders ORDER BY addedAtMs DESC")
+    fun observeLocalFolders(): Flow<List<LocalFolderEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLocalFolder(folder: LocalFolderEntity)
+
+    @Query("DELETE FROM local_folders WHERE treeUri = :treeUri")
+    suspend fun deleteLocalFolder(treeUri: String)
 }

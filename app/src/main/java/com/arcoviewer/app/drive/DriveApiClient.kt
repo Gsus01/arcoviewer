@@ -1,5 +1,6 @@
 package com.arcoviewer.app.drive
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -183,11 +184,28 @@ class DriveApiClient(
         }
     }
 
-    private fun parseErrorMessage(code: Int, body: String?): String = when (code) {
-        401 -> "Sesión de Google Drive caducada. Pulsa Conectar para renovarla."
-        403 -> "Sin permisos para acceder a esta carpeta o archivo en Google Drive."
-        404 -> "No se encontró la carpeta o archivo (verifica que tengas acceso con esta cuenta)."
-        else -> "Error de Google Drive (HTTP $code)${if (!body.isNullOrBlank()) ": ${body.take(140)}" else ""}"
+    private fun parseErrorMessage(code: Int, body: String?): String {
+        Log.e("ArcoDrive", "Drive HTTP $code body: ${body?.take(600)}")
+        return when (code) {
+            401 -> "Sesión de Google Drive caducada. Pulsa Drive para renovarla."
+            403 -> when {
+                body?.contains("ACCESS_TOKEN_SCOPE_INSUFFICIENT", ignoreCase = true) == true ||
+                    body?.contains("insufficientPermissions", ignoreCase = true) == true ->
+                    "Falta permiso de Google Drive (casilla sin marcar en el login). Pulsa Drive para reconectar y marca todas las casillas."
+                body?.contains("accessNotConfigured", ignoreCase = true) == true ||
+                    body?.contains("SERVICE_DISABLED", ignoreCase = true) == true ->
+                    "Google Drive API no está habilitada en tu proyecto de Google Cloud."
+                else -> "Error 403 de Google Drive: ${extractGoogleReason(body) ?: "sin permisos para esta carpeta/archivo."}"
+            }
+            404 -> "No se encontró la carpeta o archivo (verifica que la cuenta conectada tenga acceso)."
+            else -> "Error de Google Drive (HTTP $code)${if (!body.isNullOrBlank()) ": ${body.take(160)}" else ""}"
+        }
+    }
+
+    private fun extractGoogleReason(body: String?): String? {
+        if (body.isNullOrBlank()) return null
+        val match = Regex(""""message"\s*:\s*"([^"]+)"""").find(body)
+        return match?.groupValues?.getOrNull(1)
     }
 
     companion object {

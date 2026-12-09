@@ -22,12 +22,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -35,11 +37,16 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -61,25 +68,39 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.arcoviewer.app.data.DriveItemEntity
+import com.arcoviewer.app.data.LocalFolderEntity
 import com.arcoviewer.app.data.PinnedFolderEntity
 import com.arcoviewer.app.drive.OfflineStatus
 import com.arcoviewer.app.drive.SyncProgress
+import com.arcoviewer.app.storage.LocalBrowserItem
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class FolderCrumb(
-    val folderId: String,
-    val rootFolderId: String,
-    val name: String,
-    val resourceKey: String? = null,
-)
+sealed interface FolderCrumb {
+    val name: String
+
+    data class Drive(
+        val folderId: String,
+        val rootFolderId: String,
+        override val name: String,
+        val resourceKey: String? = null,
+    ) : FolderCrumb
+
+    data class Local(
+        val treeUri: String,
+        val documentId: String,
+        override val name: String,
+    ) : FolderCrumb
+}
 
 data class LibraryUiState(
     val isDriveConnected: Boolean = false,
-    val pinnedFolders: List<PinnedFolderEntity> = emptyList(),
+    val pinnedDriveFolders: List<PinnedFolderEntity> = emptyList(),
+    val localFolders: List<LocalFolderEntity> = emptyList(),
     val folderStack: List<FolderCrumb> = emptyList(),
-    val currentItems: List<DriveItemEntity> = emptyList(),
+    val currentDriveItems: List<DriveItemEntity> = emptyList(),
+    val currentLocalItems: List<LocalBrowserItem> = emptyList(),
     val isLoading: Boolean = false,
     val syncProgress: SyncProgress? = null,
     val openingFileId: String? = null,
@@ -87,25 +108,31 @@ data class LibraryUiState(
     val isErrorStatus: Boolean = false,
 ) {
     val currentFolder: FolderCrumb? get() = folderStack.lastOrNull()
+    val isAtRoot: Boolean get() = folderStack.isEmpty()
 }
 
 @Composable
 fun LibraryScreen(
     state: LibraryUiState,
-    hasActiveScore: Boolean,
-    onReturnToViewer: () -> Unit,
+    activeScoreTitle: String?,
+    onResumeActiveScore: () -> Unit,
     onConnectDrive: () -> Unit,
     onPinDriveUrl: (String) -> Unit,
+    onAddLocalFolder: () -> Unit,
     onOpenLocalPdf: () -> Unit,
     onOpenSampleScore: () -> Unit,
-    onOpenPinnedFolder: (PinnedFolderEntity) -> Unit,
-    onSyncPinnedFolder: (PinnedFolderEntity) -> Unit,
-    onUnpinFolder: (PinnedFolderEntity) -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenDriveFolder: (PinnedFolderEntity) -> Unit,
+    onSyncDriveFolder: (PinnedFolderEntity) -> Unit,
+    onRemoveDriveFolder: (PinnedFolderEntity) -> Unit,
+    onOpenLocalFolder: (LocalFolderEntity) -> Unit,
+    onRemoveLocalFolder: (LocalFolderEntity) -> Unit,
     onNavigateBreadcrumb: (Int) -> Unit,
     onNavigateUpFolder: () -> Unit,
     onRefreshCurrentFolder: () -> Unit,
     onSyncCurrentFolder: () -> Unit,
     onOpenDriveItem: (DriveItemEntity) -> Unit,
+    onOpenLocalItem: (LocalBrowserItem) -> Unit,
     onDismissMessage: () -> Unit,
 ) {
     var addUrlDialogOpen by remember { mutableStateOf(false) }
@@ -117,20 +144,22 @@ fun LibraryScreen(
             .statusBarsPadding(),
     ) {
         LibraryTopBar(
-            title = state.currentFolder?.name ?: "Biblioteca Drive",
-            canNavigateBack = state.folderStack.isNotEmpty() || hasActiveScore,
+            title = state.currentFolder?.name ?: "ArcoViewer",
+            showBack = !state.isAtRoot,
             isDriveConnected = state.isDriveConnected,
-            onBack = {
-                if (state.folderStack.isNotEmpty()) onNavigateUpFolder() else onReturnToViewer()
-            },
+            onBack = onNavigateUpFolder,
             onConnectDrive = onConnectDrive,
-            onAddUrl = { addUrlDialogOpen = true },
-            onOpenLocalPdf = onOpenLocalPdf,
+            onAddDriveUrl = { addUrlDialogOpen = true },
+            onAddLocalFolder = onAddLocalFolder,
+            onOpenSinglePdf = onOpenLocalPdf,
+            onOpenSettings = onOpenSettings,
         )
 
-        if (state.folderStack.isNotEmpty()) {
+        if (!state.isAtRoot) {
+            val isDrive = state.currentFolder is FolderCrumb.Drive
             FolderActionStrip(
                 breadcrumbs = state.folderStack,
+                showDriveActions = isDrive,
                 isBusy = state.isLoading || state.syncProgress != null,
                 onNavigateRoot = { onNavigateBreadcrumb(-1) },
                 onNavigateCrumb = onNavigateBreadcrumb,
@@ -159,24 +188,34 @@ fun LibraryScreen(
             )
         }
 
-        if (state.folderStack.isEmpty()) {
-            PinnedFoldersContent(
-                folders = state.pinnedFolders,
+        when (state.currentFolder) {
+            null -> LibraryHomeContent(
+                activeScoreTitle = activeScoreTitle,
+                driveFolders = state.pinnedDriveFolders,
+                localFolders = state.localFolders,
                 isDriveConnected = state.isDriveConnected,
                 isSyncing = state.syncProgress != null,
+                onResumeActiveScore = onResumeActiveScore,
                 onConnectDrive = onConnectDrive,
-                onAddUrl = { addUrlDialogOpen = true },
-                onOpenLocalPdf = onOpenLocalPdf,
+                onAddDriveUrl = { addUrlDialogOpen = true },
+                onAddLocalFolder = onAddLocalFolder,
                 onOpenSampleScore = onOpenSampleScore,
-                onOpenFolder = onOpenPinnedFolder,
-                onSyncFolder = onSyncPinnedFolder,
-                onUnpinFolder = onUnpinFolder,
+                onOpenDriveFolder = onOpenDriveFolder,
+                onSyncDriveFolder = onSyncDriveFolder,
+                onRemoveDriveFolder = onRemoveDriveFolder,
+                onOpenLocalFolder = onOpenLocalFolder,
+                onRemoveLocalFolder = onRemoveLocalFolder,
             )
-        } else {
-            FolderItemsContent(
-                items = state.currentItems,
+
+            is FolderCrumb.Drive -> DriveFolderItemsContent(
+                items = state.currentDriveItems,
                 openingFileId = state.openingFileId,
                 onOpenItem = onOpenDriveItem,
+            )
+
+            is FolderCrumb.Local -> LocalFolderItemsContent(
+                items = state.currentLocalItems,
+                onOpenItem = onOpenLocalItem,
             )
         }
     }
@@ -195,13 +234,17 @@ fun LibraryScreen(
 @Composable
 private fun LibraryTopBar(
     title: String,
-    canNavigateBack: Boolean,
+    showBack: Boolean,
     isDriveConnected: Boolean,
     onBack: () -> Unit,
     onConnectDrive: () -> Unit,
-    onAddUrl: () -> Unit,
-    onOpenLocalPdf: () -> Unit,
+    onAddDriveUrl: () -> Unit,
+    onAddLocalFolder: () -> Unit,
+    onOpenSinglePdf: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
+    var addMenuExpanded by remember { mutableStateOf(false) }
+
     Surface(color = Color(0xFF18181B), modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -210,11 +253,11 @@ private fun LibraryTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (canNavigateBack) {
+            if (showBack) {
                 IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Volver",
+                        contentDescription = "Subir carpeta",
                         tint = Color(0xFFF4F4F5),
                     )
                 }
@@ -222,7 +265,7 @@ private fun LibraryTopBar(
             Text(
                 text = title,
                 color = Color(0xFFF4F4F5),
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -245,28 +288,61 @@ private fun LibraryTopBar(
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = if (isDriveConnected) "Drive" else "Conectar Drive",
+                        text = if (isDriveConnected) "Drive" else "Conectar",
                         color = if (isDriveConnected) Color(0xFF4ADE80) else Color(0xFFF59E0B),
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xFF27272A),
-                modifier = Modifier.clickable(onClick = onAddUrl),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF27272A),
+                    modifier = Modifier.clickable { addMenuExpanded = true },
                 ) {
-                    Icon(Icons.Default.AddLink, contentDescription = "Añadir URL", tint = Color(0xFFE4E4E7), modifier = Modifier.size(16.dp))
-                    Text("URL", color = Color(0xFFE4E4E7), style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFFF4F4F5), modifier = Modifier.size(18.dp))
+                        Text("Añadir", color = Color(0xFFF4F4F5), style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                DropdownMenu(
+                    expanded = addMenuExpanded,
+                    onDismissRequest = { addMenuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Carpeta de Google Drive (URL)") },
+                        leadingIcon = { Icon(Icons.Default.AddLink, contentDescription = null) },
+                        onClick = {
+                            addMenuExpanded = false
+                            onAddDriveUrl()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Carpeta local de la tablet") },
+                        leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
+                        onClick = {
+                            addMenuExpanded = false
+                            onAddLocalFolder()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Abrir archivo PDF suelto") },
+                        leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                        onClick = {
+                            addMenuExpanded = false
+                            onOpenSinglePdf()
+                        },
+                    )
                 }
             }
-            IconButton(onClick = onOpenLocalPdf, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.FolderOpen, contentDescription = "Abrir PDF local", tint = Color(0xFFE4E4E7))
+
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Default.Settings, contentDescription = "Ajustes", tint = Color(0xFFE4E4E7))
             }
         }
     }
@@ -275,6 +351,7 @@ private fun LibraryTopBar(
 @Composable
 private fun FolderActionStrip(
     breadcrumbs: List<FolderCrumb>,
+    showDriveActions: Boolean,
     isBusy: Boolean,
     onNavigateRoot: () -> Unit,
     onNavigateCrumb: (Int) -> Unit,
@@ -296,7 +373,7 @@ private fun FolderActionStrip(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Carpetas",
+                    text = "Biblioteca",
                     color = Color(0xFFA1A1AA),
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier
@@ -322,35 +399,37 @@ private fun FolderActionStrip(
                     )
                 }
             }
-            IconButton(onClick = onRefresh, enabled = !isBusy, modifier = Modifier.size(34.dp)) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "Refrescar carpeta",
-                    tint = if (!isBusy) Color(0xFFE4E4E7) else Color(0xFF52525B),
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = if (!isBusy) Color(0x33F59E0B) else Color(0xFF27272A),
-                modifier = Modifier.clickable(enabled = !isBusy, onClick = onSyncOffline),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
+            if (showDriveActions) {
+                IconButton(onClick = onRefresh, enabled = !isBusy, modifier = Modifier.size(34.dp)) {
                     Icon(
-                        imageVector = Icons.Default.CloudDownload,
-                        contentDescription = "Sincronizar offline",
-                        tint = if (!isBusy) Color(0xFFF59E0B) else Color(0xFF71717A),
-                        modifier = Modifier.size(16.dp),
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refrescar carpeta",
+                        tint = if (!isBusy) Color(0xFFE4E4E7) else Color(0xFF52525B),
+                        modifier = Modifier.size(18.dp),
                     )
-                    Text(
-                        text = "Offline",
-                        color = if (!isBusy) Color(0xFFF59E0B) else Color(0xFF71717A),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (!isBusy) Color(0x33F59E0B) else Color(0xFF27272A),
+                    modifier = Modifier.clickable(enabled = !isBusy, onClick = onSyncOffline),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudDownload,
+                            contentDescription = "Sincronizar offline",
+                            tint = if (!isBusy) Color(0xFFF59E0B) else Color(0xFF71717A),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Offline",
+                            color = if (!isBusy) Color(0xFFF59E0B) else Color(0xFF71717A),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                 }
             }
         }
@@ -358,75 +437,26 @@ private fun FolderActionStrip(
 }
 
 @Composable
-private fun SyncProgressBanner(progress: SyncProgress) {
-    Surface(color = Color(0xFF232018), modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-            val label = if (progress.total > 0) {
-                "Sincronizando (${progress.completed}/${progress.total}): ${progress.currentName}"
-            } else {
-                progress.currentName.ifBlank { "Sincronizando carpeta..." }
-            }
-            Text(
-                text = label,
-                color = Color(0xFFFDE68A),
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(6.dp))
-            if (progress.total > 0) {
-                LinearProgressIndicator(
-                    progress = { (progress.completed.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = Color(0xFFF59E0B),
-                    trackColor = Color(0xFF3F3F46),
-                )
-            } else {
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = Color(0xFFF59E0B),
-                    trackColor = Color(0xFF3F3F46),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatusBanner(
-    message: String,
-    isError: Boolean,
-    onDismiss: () -> Unit,
-) {
-    Surface(
-        color = if (isError) Color(0x33EF4444) else Color(0x2222C55E),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onDismiss),
-    ) {
-        Text(
-            text = message,
-            color = if (isError) Color(0xFFFCA5A5) else Color(0xFFBBF7D0),
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-        )
-    }
-}
-
-@Composable
-private fun PinnedFoldersContent(
-    folders: List<PinnedFolderEntity>,
+private fun LibraryHomeContent(
+    activeScoreTitle: String?,
+    driveFolders: List<PinnedFolderEntity>,
+    localFolders: List<LocalFolderEntity>,
     isDriveConnected: Boolean,
     isSyncing: Boolean,
+    onResumeActiveScore: () -> Unit,
     onConnectDrive: () -> Unit,
-    onAddUrl: () -> Unit,
-    onOpenLocalPdf: () -> Unit,
+    onAddDriveUrl: () -> Unit,
+    onAddLocalFolder: () -> Unit,
     onOpenSampleScore: () -> Unit,
-    onOpenFolder: (PinnedFolderEntity) -> Unit,
-    onSyncFolder: (PinnedFolderEntity) -> Unit,
-    onUnpinFolder: (PinnedFolderEntity) -> Unit,
+    onOpenDriveFolder: (PinnedFolderEntity) -> Unit,
+    onSyncDriveFolder: (PinnedFolderEntity) -> Unit,
+    onRemoveDriveFolder: (PinnedFolderEntity) -> Unit,
+    onOpenLocalFolder: (LocalFolderEntity) -> Unit,
+    onRemoveLocalFolder: (LocalFolderEntity) -> Unit,
 ) {
-    if (folders.isEmpty()) {
+    val hasFolders = driveFolders.isNotEmpty() || localFolders.isNotEmpty()
+
+    if (!hasFolders) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -435,21 +465,21 @@ private fun PinnedFoldersContent(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(
-                imageVector = Icons.Default.Cloud,
+                imageVector = Icons.Default.LibraryMusic,
                 contentDescription = null,
                 tint = Color(0xFFF59E0B),
                 modifier = Modifier.size(56.dp),
             )
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "Carpetas de Google Drive",
+                text = "Tu biblioteca de partituras",
                 style = MaterialTheme.typography.titleLarge,
                 color = Color(0xFFF4F4F5),
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Conecta tu cuenta de Google y pega la URL de la carpeta de tu orquesta para ver todas las partituras y descargarlas para ensayos sin conexión.",
+                text = "Añade carpetas de Google Drive o carpetas locales de la tablet para organizar tus conciertos y ensayos.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color(0xFFA1A1AA),
             )
@@ -459,25 +489,23 @@ private fun PinnedFoldersContent(
                     Button(onClick = onConnectDrive) {
                         Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Conectar Google Drive")
+                        Text("Conectar Drive")
                     }
                 } else {
-                    Button(onClick = onAddUrl) {
+                    Button(onClick = onAddDriveUrl) {
                         Icon(Icons.Default.AddLink, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Añadir URL de carpeta")
+                        Text("Carpeta Drive")
                     }
                 }
-                OutlinedButton(onClick = onOpenLocalPdf) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                OutlinedButton(onClick = onAddLocalFolder) {
+                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("PDF local")
+                    Text("Carpeta local")
                 }
             }
             Spacer(Modifier.height(10.dp))
             TextButton(onClick = onOpenSampleScore) {
-                Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
                 Text("Abrir partitura de prueba")
             }
         }
@@ -489,57 +517,146 @@ private fun PinnedFoldersContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        items(folders, key = { it.folderId }) { folder ->
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xFF1F1F24),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onOpenFolder(folder) },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+        if (!activeScoreTitle.isNullOrBlank()) {
+            item(key = "resume_active") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0x22F59E0B),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onResumeActiveScore),
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Folder,
-                        contentDescription = null,
-                        tint = Color(0xFFF59E0B),
-                        modifier = Modifier.size(30.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = folder.name,
-                            color = Color(0xFFF4F4F5),
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val syncText = if (folder.lastSyncedAtMs > 0L) {
-                            "Sincronizada: ${formatTimestamp(folder.lastSyncedAtMs)}"
-                        } else {
-                            "Sin sincronizar todavía"
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color(0xFFF59E0B))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Continuar leyendo",
+                                color = Color(0xFFF59E0B),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                            Text(
+                                text = activeScoreTitle,
+                                color = Color(0xFFF4F4F5),
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        Text(
-                            text = syncText,
-                            color = Color(0xFFA1A1AA),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFFF59E0B))
                     }
-                    IconButton(onClick = { onSyncFolder(folder) }, enabled = !isSyncing) {
+                }
+            }
+        }
+
+        if (driveFolders.isNotEmpty()) {
+            item(key = "hdr_drive") {
+                SectionHeader("Google Drive")
+            }
+            items(driveFolders, key = { "drive_${it.folderId}" }) { folder ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF1F1F24),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenDriveFolder(folder) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         Icon(
-                            imageVector = Icons.Default.CloudDownload,
-                            contentDescription = "Sincronizar carpeta offline",
-                            tint = if (!isSyncing) Color(0xFFF59E0B) else Color(0xFF52525B),
+                            imageVector = Icons.Default.Cloud,
+                            contentDescription = null,
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier.size(28.dp),
                         )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = folder.name,
+                                color = Color(0xFFF4F4F5),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val syncText = if (folder.lastSyncedAtMs > 0L) {
+                                "Drive · Sincronizada ${formatTimestamp(folder.lastSyncedAtMs)}"
+                            } else {
+                                "Drive · Sin sincronizar offline"
+                            }
+                            Text(
+                                text = syncText,
+                                color = Color(0xFFA1A1AA),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        IconButton(onClick = { onSyncDriveFolder(folder) }, enabled = !isSyncing) {
+                            Icon(
+                                imageVector = Icons.Default.CloudDownload,
+                                contentDescription = "Sincronizar offline",
+                                tint = if (!isSyncing) Color(0xFFF59E0B) else Color(0xFF52525B),
+                            )
+                        }
+                        IconButton(onClick = { onRemoveDriveFolder(folder) }, enabled = !isSyncing) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Quitar carpeta",
+                                tint = Color(0xFFA1A1AA),
+                            )
+                        }
                     }
-                    IconButton(onClick = { onUnpinFolder(folder) }, enabled = !isSyncing) {
+                }
+            }
+        }
+
+        if (localFolders.isNotEmpty()) {
+            item(key = "hdr_local") {
+                SectionHeader("Carpetas locales")
+            }
+            items(localFolders, key = { "local_${it.treeUri}" }) { folder ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF1F1F24),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenLocalFolder(folder) },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         Icon(
-                            imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = "Quitar carpeta",
-                            tint = Color(0xFFA1A1AA),
+                            imageVector = Icons.Default.Smartphone,
+                            contentDescription = null,
+                            tint = Color(0xFF60A5FA),
+                            modifier = Modifier.size(28.dp),
                         )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = folder.name,
+                                color = Color(0xFFF4F4F5),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Almacenamiento local · Siempre offline",
+                                color = Color(0xFFA1A1AA),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        IconButton(onClick = { onRemoveLocalFolder(folder) }) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Quitar carpeta local",
+                                tint = Color(0xFFA1A1AA),
+                            )
+                        }
                     }
                 }
             }
@@ -548,22 +665,23 @@ private fun PinnedFoldersContent(
 }
 
 @Composable
-private fun FolderItemsContent(
+private fun SectionHeader(text: String) {
+    Text(
+        text = text,
+        color = Color(0xFFA1A1AA),
+        style = MaterialTheme.typography.labelLarge,
+        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp, start = 4.dp),
+    )
+}
+
+@Composable
+private fun DriveFolderItemsContent(
     items: List<DriveItemEntity>,
     openingFileId: String?,
     onOpenItem: (DriveItemEntity) -> Unit,
 ) {
     if (items.isEmpty()) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "No hay subcarpetas ni PDFs en esta carpeta.",
-                color = Color(0xFFA1A1AA),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
+        EmptyFolderMessage()
         return
     }
 
@@ -625,15 +743,137 @@ private fun FolderItemsContent(
                             color = Color(0xFFF59E0B),
                         )
                     } else if (item.isFolder) {
-                        Icon(
-                            imageVector = Icons.Default.ChevronRight,
-                            contentDescription = null,
-                            tint = Color(0xFF71717A),
-                        )
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF71717A))
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LocalFolderItemsContent(
+    items: List<LocalBrowserItem>,
+    onOpenItem: (LocalBrowserItem) -> Unit,
+) {
+    if (items.isEmpty()) {
+        EmptyFolderMessage()
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(items, key = { it.documentId }) { item ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF1F1F24),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenItem(item) },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = if (item.isFolder) Icons.Default.Folder else Icons.Default.Description,
+                        contentDescription = null,
+                        tint = if (item.isFolder) Color(0xFF60A5FA) else Color(0xFFE4E4E7),
+                        modifier = Modifier.size(26.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.name,
+                            color = Color(0xFFF4F4F5),
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!item.isFolder && item.sizeBytes > 0L) {
+                            Text(
+                                text = formatFileSize(item.sizeBytes),
+                                color = Color(0xFF71717A),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                    if (item.isFolder) {
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFF71717A))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyFolderMessage() {
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(
+            text = "No hay subcarpetas ni PDFs en esta carpeta.",
+            color = Color(0xFFA1A1AA),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
+
+@Composable
+private fun SyncProgressBanner(progress: SyncProgress) {
+    Surface(color = Color(0xFF232018), modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            val label = if (progress.total > 0) {
+                "Sincronizando (${progress.completed}/${progress.total}): ${progress.currentName}"
+            } else {
+                progress.currentName.ifBlank { "Sincronizando carpeta..." }
+            }
+            Text(
+                text = label,
+                color = Color(0xFFFDE68A),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(6.dp))
+            if (progress.total > 0) {
+                LinearProgressIndicator(
+                    progress = { (progress.completed.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Color(0xFFF59E0B),
+                    trackColor = Color(0xFF3F3F46),
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Color(0xFFF59E0B),
+                    trackColor = Color(0xFF3F3F46),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusBanner(
+    message: String,
+    isError: Boolean,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        color = if (isError) Color(0x33EF4444) else Color(0x2222C55E),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onDismiss),
+    ) {
+        Text(
+            text = message,
+            color = if (isError) Color(0xFFFCA5A5) else Color(0xFFBBF7D0),
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        )
     }
 }
 

@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -22,24 +23,30 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.ink.strokes.Stroke
 import androidx.lifecycle.lifecycleScope
 import com.arcoviewer.app.data.ArcoDatabase
+import com.arcoviewer.app.data.DriveDao
 import com.arcoviewer.app.data.DriveItemEntity
+import com.arcoviewer.app.data.LocalFolderEntity
 import com.arcoviewer.app.data.PinnedFolderEntity
 import com.arcoviewer.app.drive.DriveApiException
 import com.arcoviewer.app.drive.DriveAuthManager
 import com.arcoviewer.app.drive.DriveAuthOutcome
 import com.arcoviewer.app.drive.DriveRepository
+import com.arcoviewer.app.drive.OfflineStatus
 import com.arcoviewer.app.drive.PinLinkResult
 import com.arcoviewer.app.ink.DocumentUndoHistory
 import com.arcoviewer.app.ink.ScoreAnnotationView
 import com.arcoviewer.app.pdf.PdfDocumentController
 import com.arcoviewer.app.pdf.ReadingMode
 import com.arcoviewer.app.pdf.SampleScoreGenerator
+import com.arcoviewer.app.storage.LocalBrowserItem
+import com.arcoviewer.app.storage.LocalFolderBrowser
 import com.arcoviewer.app.storage.StrokeStore
 import com.arcoviewer.app.ui.FolderCrumb
 import com.arcoviewer.app.ui.LibraryScreen
 import com.arcoviewer.app.ui.LibraryUiState
 import com.arcoviewer.app.ui.ScoreViewerScreen
 import com.arcoviewer.app.ui.ScoreViewerUiState
+import com.arcoviewer.app.ui.SettingsDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -48,13 +55,14 @@ import java.io.File
 import java.io.IOException
 
 private enum class AppScreen {
-    VIEWER,
     LIBRARY,
+    VIEWER,
 }
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var strokeStore: StrokeStore
+    private lateinit var driveDao: DriveDao
     private lateinit var driveAuth: DriveAuthManager
     private lateinit var driveRepository: DriveRepository
 
@@ -69,7 +77,7 @@ class MainActivity : ComponentActivity() {
     private var lastStylusButtonId = -1
     private var pendingDriveAction: (suspend (String) -> Unit)? = null
 
-    private var activeScreen by mutableStateOf(AppScreen.VIEWER)
+    private var activeScreen by mutableStateOf(AppScreen.LIBRARY)
     private var uiState by mutableStateOf(ScoreViewerUiState())
     private var libraryState by mutableStateOf(LibraryUiState())
 
@@ -82,6 +90,23 @@ class MainActivity : ComponentActivity() {
             } catch (_: SecurityException) {
             }
             openPdfUri(uri)
+        }
+    }
+
+    private val openLocalFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            try {
+                contentResolver.takePersistableUriPermission(treeUri, flags)
+            } catch (_: SecurityException) {
+                try {
+                    contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: SecurityException) {
+                }
+            }
+            addLocalFolder(treeUri)
         }
     }
 
@@ -116,8 +141,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         strokeStore = StrokeStore(this)
         driveAuth = DriveAuthManager(this)
-        val db = ArcoDatabase.getInstance(this)
-        driveRepository = DriveRepository(this, db.driveDao())
+        driveDao = ArcoDatabase.getInstance(this).driveDao()
+        driveRepository = DriveRepository(this, driveDao)
 
         val savedModeName = getPreferences(MODE_PRIVATE).getString(PREF_READING_MODE, ReadingMode.CONTINUOUS.name)
         val savedMode = ReadingMode.entries.firstOrNull { it.name == savedModeName } ?: ReadingMode.CONTINUOUS
@@ -130,16 +155,19 @@ class MainActivity : ComponentActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (activeScreen == AppScreen.LIBRARY) {
-                        if (libraryState.folderStack.isNotEmpty()) {
-                            navigateUpFolder()
-                        } else if (uiState.pageCount > 0) {
-                            activeScreen = AppScreen.VIEWER
-                        } else {
-                            finish()
+                    if (uiState.settingsOpen) {
+                        uiState = uiState.copy(settingsOpen = false)
+                        return
+                    }
+                    when (activeScreen) {
+                        AppScreen.VIEWER -> activeScreen = AppScreen.LIBRARY
+                        AppScreen.LIBRARY -> {
+                            if (libraryState.folderStack.isNotEmpty()) {
+                                navigateUpFolder()
+                            } else {
+                                finish()
+                            }
                         }
-                    } else {
-                        activeScreen = AppScreen.LIBRARY
                     }
                 }
             },
@@ -147,11 +175,16 @@ class MainActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             driveRepository.observePinnedFolders().collect { folders ->
-                libraryState = libraryState.copy(pinnedFolders = folders)
+                libraryState = libraryState.copy(pinnedDriveFolders = folders)
             }
         }
 
-        // Check silently if Google Drive was already authorized on a previous launch.
+        lifecycleScope.launch {
+            driveDao.observeLocalFolders().collect { folders ->
+                libraryState = libraryState.copy(localFolders = folders)
+            }
+        }
+
         lifecycleScope.launch {
             if (driveAuth.authorize() is DriveAuthOutcome.Authorized) {
                 libraryState = libraryState.copy(isDriveConnected = true)
@@ -161,41 +194,61 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 when (activeScreen) {
-                    AppScreen.LIBRARY -> LibraryScreen(
-                        state = libraryState,
-                        hasActiveScore = uiState.pageCount > 0,
-                        onReturnToViewer = { activeScreen = AppScreen.VIEWER },
-                        onConnectDrive = {
-                            runWithDriveAuth(forceRefresh = true) {
-                                libraryState = libraryState.copy(
-                                    isDriveConnected = true,
-                                    statusMessage = "Google Drive conectado.",
-                                    isErrorStatus = false,
-                                )
-                            }
-                        },
-                        onPinDriveUrl = { rawUrl -> pinDriveUrl(rawUrl) },
-                        onOpenLocalPdf = { openPdfLauncher.launch(arrayOf("application/pdf")) },
-                        onOpenSampleScore = {
-                            openSampleScore()
-                            activeScreen = AppScreen.VIEWER
-                        },
-                        onOpenPinnedFolder = { folder -> openPinnedFolder(folder) },
-                        onSyncPinnedFolder = { folder ->
-                            syncFolderTree(folder.folderId, folder.folderId, folder.resourceKey)
-                        },
-                        onUnpinFolder = { folder -> unpinFolder(folder) },
-                        onNavigateBreadcrumb = { index -> navigateBreadcrumb(index) },
-                        onNavigateUpFolder = { navigateUpFolder() },
-                        onRefreshCurrentFolder = { refreshCurrentFolder() },
-                        onSyncCurrentFolder = {
-                            libraryState.currentFolder?.let { crumb ->
-                                syncFolderTree(crumb.folderId, crumb.rootFolderId, crumb.resourceKey)
-                            }
-                        },
-                        onOpenDriveItem = { item -> handleOpenDriveItem(item) },
-                        onDismissMessage = { libraryState = libraryState.copy(statusMessage = null) },
-                    )
+                    AppScreen.LIBRARY -> {
+                        LibraryScreen(
+                            state = libraryState,
+                            activeScoreTitle = uiState.title.takeIf { uiState.pageCount > 0 },
+                            onResumeActiveScore = { activeScreen = AppScreen.VIEWER },
+                            onConnectDrive = {
+                                runWithDriveAuth(forceRefresh = true) {
+                                    libraryState = libraryState.copy(
+                                        isDriveConnected = true,
+                                        statusMessage = "Google Drive conectado.",
+                                        isErrorStatus = false,
+                                    )
+                                }
+                            },
+                            onPinDriveUrl = { rawUrl -> pinDriveUrl(rawUrl) },
+                            onAddLocalFolder = { openLocalFolderLauncher.launch(null) },
+                            onOpenLocalPdf = { openPdfLauncher.launch(arrayOf("application/pdf")) },
+                            onOpenSampleScore = {
+                                openSampleScore()
+                                activeScreen = AppScreen.VIEWER
+                            },
+                            onOpenSettings = { uiState = uiState.copy(settingsOpen = true) },
+                            onOpenDriveFolder = { folder -> openPinnedDriveFolder(folder) },
+                            onSyncDriveFolder = { folder ->
+                                syncFolderTree(folder.folderId, folder.folderId, folder.resourceKey)
+                            },
+                            onRemoveDriveFolder = { folder -> unpinDriveFolder(folder) },
+                            onOpenLocalFolder = { folder -> openLocalFolder(folder) },
+                            onRemoveLocalFolder = { folder -> removeLocalFolder(folder) },
+                            onNavigateBreadcrumb = { index -> navigateBreadcrumb(index) },
+                            onNavigateUpFolder = { navigateUpFolder() },
+                            onRefreshCurrentFolder = { refreshCurrentFolder() },
+                            onSyncCurrentFolder = {
+                                (libraryState.currentFolder as? FolderCrumb.Drive)?.let { crumb ->
+                                    syncFolderTree(crumb.folderId, crumb.rootFolderId, crumb.resourceKey)
+                                }
+                            },
+                            onOpenDriveItem = { item -> handleOpenDriveItem(item) },
+                            onOpenLocalItem = { item -> handleOpenLocalItem(item) },
+                            onDismissMessage = { libraryState = libraryState.copy(statusMessage = null) },
+                        )
+
+                        if (uiState.settingsOpen) {
+                            SettingsDialog(
+                                readingMode = uiState.readingMode,
+                                onReadingModeChange = { mode -> changeReadingMode(mode) },
+                                onOpenSampleScore = {
+                                    uiState = uiState.copy(settingsOpen = false)
+                                    openSampleScore()
+                                    activeScreen = AppScreen.VIEWER
+                                },
+                                onDismiss = { uiState = uiState.copy(settingsOpen = false) },
+                            )
+                        }
+                    }
 
                     AppScreen.VIEWER -> ScoreViewerScreen(
                         state = uiState,
@@ -230,17 +283,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onOpenSettings = { uiState = uiState.copy(settingsOpen = true) },
                         onCloseSettings = { uiState = uiState.copy(settingsOpen = false) },
-                        onReadingModeChange = { mode ->
-                            getPreferences(MODE_PRIVATE).edit().putString(PREF_READING_MODE, mode.name).apply()
-                            uiState = uiState.copy(
-                                readingMode = mode,
-                                cropFitted = true,
-                                cropCommandSeq = uiState.cropCommandSeq + 1,
-                                cropCommandValue = true,
-                            )
-                            ensurePageLoaded(uiState.pageIndex)
-                            ensurePageLoaded(uiState.pageIndex + 1)
-                        },
+                        onReadingModeChange = { mode -> changeReadingMode(mode) },
                         onToolStateChange = { uiState = uiState.copy(toolState = it) },
                         onStrokesCommitted = { pageIdx, strokes -> commitStrokes(pageIdx, strokes) },
                         onUndo = { applyUndo() },
@@ -255,20 +298,85 @@ class MainActivity : ComponentActivity() {
         if (incomingUri != null && intent.action == Intent.ACTION_VIEW) {
             openPdfUri(incomingUri)
         } else {
+            // Preload last Drive PDF in background so the "Continuar leyendo" card is ready immediately.
             val lastDriveFileId = getPreferences(MODE_PRIVATE).getString(PREF_LAST_DRIVE_FILE_ID, null)
             if (lastDriveFileId != null) {
                 lifecycleScope.launch {
                     val item = driveRepository.getItem(lastDriveFileId)
                     val file = item?.localPath?.let { File(it) }
                     if (item != null && file != null && file.exists() && file.length() > 0L) {
-                        openDriveFileInViewer(item, file)
-                    } else {
-                        openSampleScore()
+                        preloadDriveFile(item, file)
                     }
                 }
-            } else {
-                openSampleScore()
             }
+        }
+    }
+
+    private fun changeReadingMode(mode: ReadingMode) {
+        getPreferences(MODE_PRIVATE).edit().putString(PREF_READING_MODE, mode.name).apply()
+        uiState = uiState.copy(
+            readingMode = mode,
+            cropFitted = true,
+            cropCommandSeq = uiState.cropCommandSeq + 1,
+            cropCommandValue = true,
+        )
+        if (uiState.pageCount > 0) {
+            ensurePageLoaded(uiState.pageIndex)
+            ensurePageLoaded(uiState.pageIndex + 1)
+        }
+    }
+
+    // ---- Local folder browser ----
+
+    private fun addLocalFolder(treeUri: Uri) {
+        lifecycleScope.launch {
+            val name = withContext(Dispatchers.IO) { LocalFolderBrowser.resolveFolderName(this@MainActivity, treeUri) }
+            val entity = LocalFolderEntity(
+                treeUri = treeUri.toString(),
+                name = name,
+                addedAtMs = System.currentTimeMillis(),
+            )
+            driveDao.upsertLocalFolder(entity)
+            libraryState = libraryState.copy(
+                statusMessage = "Carpeta local \"$name\" añadida.",
+                isErrorStatus = false,
+            )
+            openLocalFolder(entity)
+        }
+    }
+
+    private fun openLocalFolder(folder: LocalFolderEntity) {
+        val uri = Uri.parse(folder.treeUri)
+        val rootDocId = LocalFolderBrowser.rootDocumentId(uri)
+        val crumb = FolderCrumb.Local(
+            treeUri = folder.treeUri,
+            documentId = rootDocId,
+            name = folder.name,
+        )
+        setFolderStack(listOf(crumb))
+    }
+
+    private fun handleOpenLocalItem(item: LocalBrowserItem) {
+        val current = libraryState.currentFolder as? FolderCrumb.Local ?: return
+        if (item.isFolder) {
+            val crumb = FolderCrumb.Local(
+                treeUri = current.treeUri,
+                documentId = item.documentId,
+                name = item.name,
+            )
+            setFolderStack(libraryState.folderStack + crumb)
+        } else {
+            openPdfUri(item.uri)
+        }
+    }
+
+    private fun removeLocalFolder(folder: LocalFolderEntity) {
+        lifecycleScope.launch {
+            driveDao.deleteLocalFolder(folder.treeUri)
+            libraryState = libraryState.copy(
+                statusMessage = "Carpeta \"${folder.name}\" quitada de la biblioteca.",
+                isErrorStatus = false,
+            )
         }
     }
 
@@ -302,14 +410,17 @@ class MainActivity : ComponentActivity() {
         try {
             action(token)
         } catch (err: DriveApiException) {
+            Log.e("ArcoDrive", "Drive API error HTTP ${err.httpCode}: ${err.message}", err)
             if (err.httpCode == 401) {
                 driveAuth.clearCachedToken()
                 libraryState = libraryState.copy(isDriveConnected = false)
             }
             setLibraryError(err.message)
         } catch (err: IOException) {
-            setLibraryError("Sin conexión: mostrando los archivos guardados en caché.")
+            Log.e("ArcoDrive", "Drive network IOException", err)
+            setLibraryError("Error de red (${err.javaClass.simpleName}): ${err.message ?: "sin conexión"}")
         } catch (err: Exception) {
+            Log.e("ArcoDrive", "Drive unexpected error", err)
             setLibraryError(err.message ?: "Error operando con Google Drive.")
         }
     }
@@ -325,7 +436,7 @@ class MainActivity : ComponentActivity() {
                             statusMessage = "Carpeta \"${result.folder.name}\" añadida.",
                             isErrorStatus = false,
                         )
-                        openPinnedFolder(result.folder)
+                        openPinnedDriveFolder(result.folder)
                     }
                     is PinLinkResult.DirectPdf -> {
                         libraryState = libraryState.copy(isLoading = false)
@@ -338,8 +449,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openPinnedFolder(folder: PinnedFolderEntity) {
-        val crumb = FolderCrumb(
+    private fun openPinnedDriveFolder(folder: PinnedFolderEntity) {
+        val crumb = FolderCrumb.Drive(
             folderId = folder.folderId,
             rootFolderId = folder.folderId,
             name = folder.name,
@@ -356,7 +467,7 @@ class MainActivity : ComponentActivity() {
         }
         val next = libraryState.folderStack.take(index + 1)
         setFolderStack(next)
-        next.lastOrNull()?.let { trySilentRefresh(it) }
+        (next.lastOrNull() as? FolderCrumb.Drive)?.let { trySilentRefresh(it) }
     }
 
     private fun navigateUpFolder() {
@@ -366,22 +477,44 @@ class MainActivity : ComponentActivity() {
         } else {
             val next = current.dropLast(1)
             setFolderStack(next)
-            next.lastOrNull()?.let { trySilentRefresh(it) }
+            (next.lastOrNull() as? FolderCrumb.Drive)?.let { trySilentRefresh(it) }
         }
     }
 
     private fun setFolderStack(stack: List<FolderCrumb>) {
         folderItemsJob?.cancel()
-        libraryState = libraryState.copy(folderStack = stack, currentItems = emptyList())
+        libraryState = libraryState.copy(
+            folderStack = stack,
+            currentDriveItems = emptyList(),
+            currentLocalItems = emptyList(),
+        )
         val target = stack.lastOrNull() ?: return
         folderItemsJob = lifecycleScope.launch {
-            driveRepository.observeFolderItems(target.folderId).collect { items ->
-                libraryState = libraryState.copy(currentItems = items)
+            when (target) {
+                is FolderCrumb.Drive -> {
+                    driveRepository.observeFolderItems(target.folderId).collect { items ->
+                        libraryState = libraryState.copy(currentDriveItems = items)
+                    }
+                }
+                is FolderCrumb.Local -> {
+                    libraryState = libraryState.copy(isLoading = true)
+                    runCatching {
+                        LocalFolderBrowser.listChildren(
+                            this@MainActivity,
+                            Uri.parse(target.treeUri),
+                            target.documentId,
+                        )
+                    }.onSuccess { items ->
+                        libraryState = libraryState.copy(currentLocalItems = items, isLoading = false)
+                    }.onFailure { err ->
+                        setLibraryError(err.message ?: "No se pudo leer la carpeta local.")
+                    }
+                }
             }
         }
     }
 
-    private fun trySilentRefresh(crumb: FolderCrumb) {
+    private fun trySilentRefresh(crumb: FolderCrumb.Drive) {
         lifecycleScope.launch {
             val outcome = driveAuth.authorize()
             if (outcome is DriveAuthOutcome.Authorized) {
@@ -389,7 +522,6 @@ class MainActivity : ComponentActivity() {
                 try {
                     driveRepository.refreshFolder(outcome.accessToken, crumb.folderId, crumb.rootFolderId, crumb.resourceKey)
                 } catch (_: IOException) {
-                    // Offline: cached Room items stay visible seamlessly.
                     libraryState = libraryState.copy(
                         statusMessage = "Modo sin conexión: mostrando caché local.",
                         isErrorStatus = false,
@@ -404,7 +536,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshCurrentFolder() {
-        val crumb = libraryState.currentFolder ?: return
+        val crumb = libraryState.currentFolder as? FolderCrumb.Drive ?: return
         runWithDriveAuth { token ->
             libraryState = libraryState.copy(isLoading = true, statusMessage = null)
             try {
@@ -445,7 +577,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleOpenDriveItem(item: DriveItemEntity) {
         if (item.isFolder) {
-            val crumb = FolderCrumb(
+            val crumb = FolderCrumb.Drive(
                 folderId = item.fileId,
                 rootFolderId = item.rootFolderId,
                 name = item.name,
@@ -455,10 +587,9 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // Open immediately from local cache if already up to date or offline.
         val cachedFile = item.localPath?.let { File(it) }
         val hasLocal = cachedFile != null && cachedFile.exists() && cachedFile.length() > 0L
-        if (hasLocal && item.offlineStatus() == com.arcoviewer.app.drive.OfflineStatus.UP_TO_DATE) {
+        if (hasLocal && item.offlineStatus() == OfflineStatus.UP_TO_DATE) {
             openDriveFileInViewer(item, cachedFile)
             return
         }
@@ -518,11 +649,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun unpinFolder(folder: PinnedFolderEntity) {
+    private fun preloadDriveFile(item: DriveItemEntity, file: File) {
+        lifecycleScope.launch {
+            val opened = withContext(Dispatchers.IO) {
+                runCatching {
+                    PdfDocumentController.openFile(
+                        file = file,
+                        title = item.name.removeSuffix(".pdf").removeSuffix(".PDF"),
+                        documentId = "drive_${item.fileId}",
+                    )
+                }
+            }
+            opened.onSuccess { doc -> attachDocument(doc, driveCanEdit = item.canEdit) }
+        }
+    }
+
+    private fun unpinDriveFolder(folder: PinnedFolderEntity) {
         lifecycleScope.launch {
             driveRepository.unpinFolder(folder.folderId)
             libraryState = libraryState.copy(
-                statusMessage = "Carpeta \"${folder.name}\" eliminada de la biblioteca.",
+                statusMessage = "Carpeta \"${folder.name}\" quitada de la biblioteca.",
                 isErrorStatus = false,
             )
         }
@@ -638,7 +784,7 @@ class MainActivity : ComponentActivity() {
                 attachDocument(opened, driveCanEdit = null)
                 activeScreen = AppScreen.VIEWER
             }.onFailure { err ->
-                uiState = uiState.copy(errorMessage = err.message ?: "No se pudo abrir el archivo PDF")
+                setLibraryError(err.message ?: "No se pudo abrir el archivo PDF")
             }
         }
     }

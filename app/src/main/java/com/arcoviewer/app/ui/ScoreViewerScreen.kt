@@ -23,12 +23,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoFixNormal
 import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
@@ -223,11 +223,10 @@ fun ScoreViewerScreen(
                 title = state.title,
                 driveCanEdit = state.driveCanEdit,
                 cropFitted = state.cropFitted,
-                onOpenLibrary = {
+                onBackToLibrary = {
                     activePopover = ActivePopover.NONE
                     onOpenLibrary()
                 },
-                onOpenPdf = onOpenPdf,
                 onToggleAutoCrop = onToggleAutoCrop,
                 onOpenSettings = {
                     activePopover = ActivePopover.NONE
@@ -310,7 +309,7 @@ fun ScoreViewerScreen(
 }
 
 @Composable
-private fun SettingsDialog(
+fun SettingsDialog(
     readingMode: ReadingMode,
     onReadingModeChange: (ReadingMode) -> Unit,
     onOpenSampleScore: () -> Unit,
@@ -491,8 +490,7 @@ private fun TopScoreBar(
     title: String,
     driveCanEdit: Boolean?,
     cropFitted: Boolean,
-    onOpenLibrary: () -> Unit,
-    onOpenPdf: () -> Unit,
+    onBackToLibrary: () -> Unit,
     onToggleAutoCrop: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -505,30 +503,14 @@ private fun TopScoreBar(
                 .statusBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0x333F3F46),
-                modifier = Modifier.clickable(onClick = onOpenLibrary),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Cloud,
-                        contentDescription = "Biblioteca Drive",
-                        tint = Color(0xFFF59E0B),
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = "Drive",
-                        color = Color(0xFFE4E4E7),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
+            IconButton(onClick = onBackToLibrary, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Volver a la biblioteca",
+                    tint = Color(0xFFF4F4F5),
+                )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -565,29 +547,6 @@ private fun TopScoreBar(
                     Text(
                         text = "Recorte",
                         color = if (cropFitted) Color(0xFFF59E0B) else Color(0xFFD4D4D8),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
-            }
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0x333F3F46),
-                modifier = Modifier.clickable(onClick = onOpenPdf),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FolderOpen,
-                        contentDescription = "Abrir PDF",
-                        tint = Color(0xFFE4E4E7),
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = "Abrir PDF",
-                        color = Color(0xFFE4E4E7),
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
