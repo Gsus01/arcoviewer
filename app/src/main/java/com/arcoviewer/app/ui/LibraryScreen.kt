@@ -154,6 +154,8 @@ fun LibraryScreen(
 ) {
     var addUrlDialogOpen by remember { mutableStateOf(false) }
     var orderPopupOpen by remember { mutableStateOf(false) }
+    var pendingDeleteDriveFolder by remember { mutableStateOf<PinnedFolderEntity?>(null) }
+    var pendingDeleteLocalFolder by remember { mutableStateOf<LocalFolderEntity?>(null) }
 
     Column(
         modifier = Modifier
@@ -223,9 +225,9 @@ fun LibraryScreen(
                 onRemoveFavoriteFolder = onRemoveFavoriteFolder,
                 onOpenDriveFolder = onOpenDriveFolder,
                 onSyncDriveFolder = onSyncDriveFolder,
-                onRemoveDriveFolder = onRemoveDriveFolder,
+                onRemoveDriveFolder = { pendingDeleteDriveFolder = it },
                 onOpenLocalFolder = onOpenLocalFolder,
-                onRemoveLocalFolder = onRemoveLocalFolder,
+                onRemoveLocalFolder = { pendingDeleteLocalFolder = it },
             )
 
             is FolderCrumb.Drive -> DriveFolderItemsContent(
@@ -269,6 +271,30 @@ fun LibraryScreen(
             },
             onCommitOrder = onCommitCurrentFolderOrder,
             onDismiss = { orderPopupOpen = false },
+        )
+    }
+
+    pendingDeleteDriveFolder?.let { folder ->
+        ConfirmRemoveFolderDialog(
+            folderName = folder.name,
+            detail = "Se borrará la caché descargada de esta carpeta. Los archivos en Google Drive no se modifican.",
+            onConfirm = {
+                pendingDeleteDriveFolder = null
+                onRemoveDriveFolder(folder)
+            },
+            onDismiss = { pendingDeleteDriveFolder = null },
+        )
+    }
+
+    pendingDeleteLocalFolder?.let { folder ->
+        ConfirmRemoveFolderDialog(
+            folderName = folder.name,
+            detail = "Solo se quitará de la biblioteca. Los archivos del dispositivo no se borran.",
+            onConfirm = {
+                pendingDeleteLocalFolder = null
+                onRemoveLocalFolder(folder)
+            },
+            onDismiss = { pendingDeleteLocalFolder = null },
         )
     }
 }
@@ -1131,6 +1157,36 @@ private fun PermissionBadge(canEdit: Boolean) {
             Text(label, color = color, style = MaterialTheme.typography.labelSmall)
         }
     }
+}
+
+@Composable
+private fun ConfirmRemoveFolderDialog(
+    folderName: String,
+    detail: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("¿Quitar \"$folderName\"?") },
+        text = {
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color(0xFFA1A1AA),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text("Quitar", color = Color(0xFFF87171))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        },
+    )
 }
 
 @Composable

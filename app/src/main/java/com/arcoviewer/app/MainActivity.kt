@@ -109,9 +109,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private val openLocalFolderLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocumentTree(),
+        object : ActivityResultContracts.OpenDocumentTree() {
+            override fun createIntent(context: android.content.Context, input: Uri?): Intent {
+                return super.createIntent(context, input).apply {
+                    putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                }
+            }
+        },
     ) { treeUri: Uri? ->
         if (treeUri != null) {
+            if (treeUri.authority?.contains("com.google.android.apps.docs", ignoreCase = true) == true) {
+                setLibraryError("Para carpetas de Google Drive usa 'Carpeta de Google Drive'.")
+                return@registerForActivityResult
+            }
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             try {
                 contentResolver.takePersistableUriPermission(treeUri, flags)

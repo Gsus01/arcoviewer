@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoFixNormal
@@ -239,8 +238,6 @@ fun ScoreViewerScreen(
                     activePopover = ActivePopover.NONE
                     onOpenLibrary()
                 },
-                onPreviousScore = onPreviousScore,
-                onNextScore = onNextScore,
                 onOpenProgramPopup = {
                     activePopover = ActivePopover.NONE
                     programPopupOpen = true
@@ -249,6 +246,45 @@ fun ScoreViewerScreen(
                 onOpenSettings = {
                     activePopover = ActivePopover.NONE
                     onOpenSettings()
+                },
+            )
+        }
+
+        // Side arrows for stepping to previous / next score in the folder (hidden with the rest of the UI).
+        val activeProgramIdx = remember(state.programEntries, state.activeProgramEntryId) {
+            state.programEntries.indexOfFirst { it.id == state.activeProgramEntryId }
+        }
+        AnimatedVisibility(
+            visible = state.toolbarVisible && activeProgramIdx > 0,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 10.dp),
+        ) {
+            SideScoreArrow(
+                icon = Icons.Default.ChevronLeft,
+                contentDescription = "Anterior",
+                onClick = {
+                    activePopover = ActivePopover.NONE
+                    onPreviousScore()
+                },
+            )
+        }
+        AnimatedVisibility(
+            visible = state.toolbarVisible && activeProgramIdx >= 0 && activeProgramIdx < state.programEntries.lastIndex,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 10.dp),
+        ) {
+            SideScoreArrow(
+                icon = Icons.Default.ChevronRight,
+                contentDescription = "Siguiente",
+                onClick = {
+                    activePopover = ActivePopover.NONE
+                    onNextScore()
                 },
             )
         }
@@ -502,6 +538,32 @@ private fun EmptyScoreState(
 }
 
 @Composable
+private fun SideScoreArrow(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = CircleShape,
+        color = Color(0xBB18181B),
+        tonalElevation = 4.dp,
+        modifier = Modifier
+            .size(44.dp)
+            .border(1.dp, Color(0x44FFFFFF), CircleShape)
+            .clickable(onClick = onClick),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = Color(0xFFF4F4F5),
+                modifier = Modifier.size(28.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun TopScoreBar(
     title: String,
     driveCanEdit: Boolean?,
@@ -509,8 +571,6 @@ private fun TopScoreBar(
     programEntries: List<ProgramScoreEntry>,
     activeProgramEntryId: String?,
     onBackToLibrary: () -> Unit,
-    onPreviousScore: () -> Unit,
-    onNextScore: () -> Unit,
     onOpenProgramPopup: () -> Unit,
     onToggleAutoCrop: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -541,73 +601,43 @@ private fun TopScoreBar(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(enabled = programEntries.isNotEmpty(), onClick = onOpenProgramPopup),
+                    .clickable(enabled = hasProgram, onClick = onOpenProgramPopup),
             ) {
-                Text(
-                    text = title,
-                    color = Color(0xFFF4F4F5),
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (driveCanEdit != null) {
-                    Text(
-                        text = if (driveCanEdit) "Drive · Editable" else "Drive · Solo lectura",
-                        color = if (driveCanEdit) Color(0xFF93C5FD) else Color(0xFFA1A1AA),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-            }
-            if (hasProgram) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0x333F3F46),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = onPreviousScore,
-                            enabled = activeIdx > 0,
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ChevronLeft,
-                                contentDescription = "Obra anterior",
-                                tint = if (activeIdx > 0) Color(0xFFF4F4F5) else Color(0xFF52525B),
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .clickable(onClick = onOpenProgramPopup)
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.QueueMusic,
-                                contentDescription = "Programa",
-                                tint = Color(0xFFF59E0B),
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "${activeIdx + 1}/${programEntries.size}",
-                                color = Color(0xFFF4F4F5),
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                        IconButton(
-                            onClick = onNextScore,
-                            enabled = activeIdx < programEntries.lastIndex,
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ChevronRight,
-                                contentDescription = "Obra siguiente",
-                                tint = if (activeIdx < programEntries.lastIndex) Color(0xFFF4F4F5) else Color(0xFF52525B),
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                    Text(
+                        text = title,
+                        color = Color(0xFFF4F4F5),
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (hasProgram) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Lista de archivos",
+                            tint = Color(0xFFA1A1AA),
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
+                }
+                val metaParts = buildList {
+                    if (hasProgram) add("${activeIdx + 1} / ${programEntries.size}")
+                    if (driveCanEdit != null) {
+                        add(if (driveCanEdit) "Drive · Editable" else "Drive · Solo lectura")
+                    }
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(
+                        text = metaParts.joinToString("  ·  "),
+                        color = if (driveCanEdit == true) Color(0xFF93C5FD) else Color(0xFFA1A1AA),
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             Surface(
