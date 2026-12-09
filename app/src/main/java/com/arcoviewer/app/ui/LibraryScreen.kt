@@ -8,12 +8,15 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -68,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -157,17 +161,20 @@ fun LibraryScreen(
     var orderPopupOpen by remember { mutableStateOf(false) }
     var pendingDeleteDriveFolder by remember { mutableStateOf<PinnedFolderEntity?>(null) }
     var pendingDeleteLocalFolder by remember { mutableStateOf<LocalFolderEntity?>(null) }
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF141416))
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .navigationBarsPadding(),
     ) {
         LibraryTopBar(
             title = state.currentFolder?.name ?: "ArcoViewer",
             showBack = !state.isAtRoot,
             isDriveConnected = state.isDriveConnected,
+            isCompact = isCompact,
             onBack = onNavigateUpFolder,
             onConnectDrive = onConnectDrive,
             onAddDriveUrl = { addUrlDialogOpen = true },
@@ -183,6 +190,7 @@ fun LibraryScreen(
                 showDriveActions = isDrive,
                 canReorderScores = state.currentProgramEntries.size > 1,
                 isBusy = state.isLoading || state.syncProgress != null,
+                isCompact = isCompact,
                 onNavigateRoot = { onNavigateBreadcrumb(-1) },
                 onNavigateCrumb = onNavigateBreadcrumb,
                 onOpenOrderPopup = { orderPopupOpen = true },
@@ -218,6 +226,7 @@ fun LibraryScreen(
                 localFolders = state.localFolders,
                 isDriveConnected = state.isDriveConnected,
                 isSyncing = state.syncProgress != null,
+                isCompact = isCompact,
                 onConnectDrive = onConnectDrive,
                 onAddDriveUrl = { addUrlDialogOpen = true },
                 onAddLocalFolder = onAddLocalFolder,
@@ -305,6 +314,7 @@ private fun LibraryTopBar(
     title: String,
     showBack: Boolean,
     isDriveConnected: Boolean,
+    isCompact: Boolean,
     onBack: () -> Unit,
     onConnectDrive: () -> Unit,
     onAddDriveUrl: () -> Unit,
@@ -318,24 +328,24 @@ private fun LibraryTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = if (isCompact) 10.dp else 14.dp, vertical = if (isCompact) 10.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 10.dp),
         ) {
             if (showBack) {
-                IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
+                IconButton(onClick = onBack, modifier = Modifier.size(if (isCompact) 40.dp else 44.dp)) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Subir carpeta",
                         tint = Color(0xFFF4F4F5),
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(if (isCompact) 22.dp else 26.dp),
                     )
                 }
             }
             Text(
                 text = title,
                 color = Color(0xFFF4F4F5),
-                style = MaterialTheme.typography.headlineSmall,
+                style = if (isCompact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -347,21 +357,23 @@ private fun LibraryTopBar(
                 modifier = Modifier.clickable(onClick = onConnectDrive),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Icon(
                         imageVector = if (isDriveConnected) Icons.Default.CloudDone else Icons.Default.Cloud,
-                        contentDescription = null,
+                        contentDescription = if (isDriveConnected) "Google Drive conectado" else "Conectar Google Drive",
                         tint = if (isDriveConnected) Color(0xFF4ADE80) else Color(0xFFF59E0B),
                         modifier = Modifier.size(20.dp),
                     )
-                    Text(
-                        text = if (isDriveConnected) "Drive" else "Conectar",
-                        color = if (isDriveConnected) Color(0xFF4ADE80) else Color(0xFFF59E0B),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                    if (!isCompact) {
+                        Text(
+                            text = if (isDriveConnected) "Drive" else "Conectar",
+                            color = if (isDriveConnected) Color(0xFF4ADE80) else Color(0xFFF59E0B),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
                 }
             }
 
@@ -372,12 +384,19 @@ private fun LibraryTopBar(
                     modifier = Modifier.clickable { addMenuExpanded = true },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = if (isCompact) 10.dp else 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFFF4F4F5), modifier = Modifier.size(22.dp))
-                        Text("Añadir", color = Color(0xFFF4F4F5), style = MaterialTheme.typography.labelLarge)
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = "Añadir",
+                            tint = Color(0xFFF4F4F5),
+                            modifier = Modifier.size(if (isCompact) 20.dp else 22.dp),
+                        )
+                        if (!isCompact) {
+                            Text("Añadir", color = Color(0xFFF4F4F5), style = MaterialTheme.typography.labelLarge)
+                        }
                     }
                 }
                 DropdownMenu(
@@ -411,8 +430,13 @@ private fun LibraryTopBar(
                 }
             }
 
-            IconButton(onClick = onOpenSettings, modifier = Modifier.size(44.dp)) {
-                Icon(Icons.Default.Settings, contentDescription = "Ajustes", tint = Color(0xFFE4E4E7), modifier = Modifier.size(26.dp))
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(if (isCompact) 40.dp else 44.dp)) {
+                Icon(
+                    Icons.Default.Settings,
+                    contentDescription = "Ajustes",
+                    tint = Color(0xFFE4E4E7),
+                    modifier = Modifier.size(if (isCompact) 22.dp else 26.dp),
+                )
             }
         }
     }
@@ -424,6 +448,7 @@ private fun FolderActionStrip(
     showDriveActions: Boolean,
     canReorderScores: Boolean,
     isBusy: Boolean,
+    isCompact: Boolean,
     onNavigateRoot: () -> Unit,
     onNavigateCrumb: (Int) -> Unit,
     onOpenOrderPopup: () -> Unit,
@@ -434,9 +459,9 @@ private fun FolderActionStrip(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -478,7 +503,7 @@ private fun FolderActionStrip(
                     modifier = Modifier.clickable(onClick = onOpenOrderPopup),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -488,21 +513,23 @@ private fun FolderActionStrip(
                             tint = Color(0xFFE4E4E7),
                             modifier = Modifier.size(20.dp),
                         )
-                        Text(
-                            text = "Orden",
-                            color = Color(0xFFE4E4E7),
-                            style = MaterialTheme.typography.labelLarge,
-                        )
+                        if (!isCompact) {
+                            Text(
+                                text = "Orden",
+                                color = Color(0xFFE4E4E7),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
                     }
                 }
             }
             if (showDriveActions) {
-                IconButton(onClick = onRefresh, enabled = !isBusy, modifier = Modifier.size(42.dp)) {
+                IconButton(onClick = onRefresh, enabled = !isBusy, modifier = Modifier.size(if (isCompact) 38.dp else 42.dp)) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = "Refrescar carpeta",
                         tint = if (!isBusy) Color(0xFFE4E4E7) else Color(0xFF52525B),
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(if (isCompact) 20.dp else 22.dp),
                     )
                 }
                 Surface(
@@ -511,7 +538,7 @@ private fun FolderActionStrip(
                     modifier = Modifier.clickable(enabled = !isBusy, onClick = onSyncOffline),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -521,11 +548,13 @@ private fun FolderActionStrip(
                             tint = if (!isBusy) Color(0xFFF59E0B) else Color(0xFF71717A),
                             modifier = Modifier.size(20.dp),
                         )
-                        Text(
-                            text = "Offline",
-                            color = if (!isBusy) Color(0xFFF59E0B) else Color(0xFF71717A),
-                            style = MaterialTheme.typography.labelLarge,
-                        )
+                        if (!isCompact) {
+                            Text(
+                                text = "Offline",
+                                color = if (!isBusy) Color(0xFFF59E0B) else Color(0xFF71717A),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
                     }
                 }
             }
@@ -533,7 +562,7 @@ private fun FolderActionStrip(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun LibraryHomeContent(
     favorites: List<FavoriteFolderEntity>,
@@ -541,6 +570,7 @@ private fun LibraryHomeContent(
     localFolders: List<LocalFolderEntity>,
     isDriveConnected: Boolean,
     isSyncing: Boolean,
+    isCompact: Boolean,
     onConnectDrive: () -> Unit,
     onAddDriveUrl: () -> Unit,
     onAddLocalFolder: () -> Unit,
@@ -583,7 +613,10 @@ private fun LibraryHomeContent(
                 color = Color(0xFFA1A1AA),
             )
             Spacer(Modifier.height(22.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 if (!isDriveConnected) {
                     Button(onClick = onConnectDrive) {
                         Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -609,7 +642,7 @@ private fun LibraryHomeContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(if (isCompact) 12.dp else 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (favorites.isNotEmpty()) {
@@ -822,7 +855,7 @@ private fun SectionHeader(text: String) {
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun DriveFolderItemsContent(
     items: List<DriveItemEntity>,
@@ -889,9 +922,9 @@ private fun DriveFolderItemsContent(
                             )
                             if (item.isPdf) {
                                 Spacer(Modifier.height(4.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     OfflineBadge(item.offlineStatus())
                                     if (item.hasPendingSync) {

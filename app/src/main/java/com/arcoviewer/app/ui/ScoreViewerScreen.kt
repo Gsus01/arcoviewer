@@ -10,11 +10,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -74,6 +77,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -166,6 +170,7 @@ fun ScoreViewerScreen(
 ) {
     var activePopover by remember { mutableStateOf(ActivePopover.NONE) }
     var programPopupOpen by remember { mutableStateOf(false) }
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
 
     Box(
         modifier = Modifier
@@ -225,6 +230,7 @@ fun ScoreViewerScreen(
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
                 .padding(14.dp),
             shape = RoundedCornerShape(14.dp),
             color = Color(0x88141416),
@@ -278,6 +284,7 @@ fun ScoreViewerScreen(
                 driveSyncStatus = state.driveSyncStatus,
                 driveSyncMessage = state.driveSyncMessage,
                 cropFitted = state.cropFitted,
+                isCompact = isCompact,
                 onBackToLibrary = {
                     activePopover = ActivePopover.NONE
                     onOpenLibrary()
@@ -297,7 +304,12 @@ fun ScoreViewerScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 20.dp, start = 16.dp, end = 16.dp),
+                .navigationBarsPadding()
+                .padding(
+                    bottom = if (isCompact) 12.dp else 20.dp,
+                    start = if (isCompact) 10.dp else 16.dp,
+                    end = if (isCompact) 10.dp else 16.dp,
+                ),
         ) {
             val currentPageStrokes = state.strokesByPage[state.pageIndex].orEmpty()
             val currentPageSymbols = state.symbolsByPage[state.pageIndex].orEmpty()
@@ -305,6 +317,7 @@ fun ScoreViewerScreen(
                 AnimatedVisibility(visible = activePopover == ActivePopover.COLOR) {
                     ColorPickerPopover(
                         currentOpaqueArgb = state.toolState.activeColorArgb or 0xFF000000.toInt(),
+                        isCompact = isCompact,
                         onColorSelected = { rgb ->
                             onToolStateChange(state.toolState.withActiveColor(rgb))
                         },
@@ -326,6 +339,7 @@ fun ScoreViewerScreen(
                         totalCount = state.programEntries.size,
                         canPrevious = activeProgramIdx > 0,
                         canNext = activeProgramIdx < state.programEntries.lastIndex,
+                        isCompact = isCompact,
                         onPrevious = {
                             activePopover = ActivePopover.NONE
                             onPreviousScore()
@@ -350,6 +364,7 @@ fun ScoreViewerScreen(
                     canRedo = state.canRedo,
                     hasAnnotations = currentPageStrokes.isNotEmpty() || currentPageSymbols.isNotEmpty(),
                     activePopover = activePopover,
+                    isCompact = isCompact,
                     onToolStateChange = { updated ->
                         if (updated.tool == InkTool.ERASER && activePopover == ActivePopover.SIZE) {
                             activePopover = ActivePopover.NONE
@@ -602,6 +617,7 @@ private fun CollapsedToolPill(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EmptyScoreState(
     errorMessage: String?,
@@ -643,7 +659,10 @@ private fun EmptyScoreState(
             )
         }
         Spacer(Modifier.size(24.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Button(onClick = onOpenLibrary) {
                 Text("Ir a Biblioteca")
             }
@@ -662,10 +681,13 @@ private fun ProgramNavCapsule(
     totalCount: Int,
     canPrevious: Boolean,
     canNext: Boolean,
+    isCompact: Boolean,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onOpenProgramPopup: () -> Unit,
 ) {
+    val btnSize = if (isCompact) 40.dp else 46.dp
+    val iconSize = if (isCompact) 24.dp else 28.dp
     Surface(
         shape = RoundedCornerShape(26.dp),
         color = Color(0xE818181B),
@@ -673,27 +695,27 @@ private fun ProgramNavCapsule(
         modifier = Modifier.border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(26.dp)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = if (isCompact) 6.dp else 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton(
                 onClick = onPrevious,
                 enabled = canPrevious,
-                modifier = Modifier.size(46.dp),
+                modifier = Modifier.size(btnSize),
             ) {
                 Icon(
                     imageVector = Icons.Default.SkipPrevious,
                     contentDescription = "Archivo anterior",
                     tint = if (canPrevious) Color(0xFFF4F4F5) else Color(0xFF52525B),
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(iconSize),
                 )
             }
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(16.dp))
                     .clickable(onClick = onOpenProgramPopup)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -701,7 +723,7 @@ private fun ProgramNavCapsule(
                     imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                     contentDescription = "Lista de archivos",
                     tint = Color(0xFFF59E0B),
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(if (isCompact) 20.dp else 22.dp),
                 )
                 Text(
                     text = "$currentNumber / $totalCount",
@@ -713,13 +735,13 @@ private fun ProgramNavCapsule(
             IconButton(
                 onClick = onNext,
                 enabled = canNext,
-                modifier = Modifier.size(46.dp),
+                modifier = Modifier.size(btnSize),
             ) {
                 Icon(
                     imageVector = Icons.Default.SkipNext,
                     contentDescription = "Archivo siguiente",
                     tint = if (canNext) Color(0xFFF4F4F5) else Color(0xFF52525B),
-                    modifier = Modifier.size(28.dp),
+                    modifier = Modifier.size(iconSize),
                 )
             }
         }
@@ -733,6 +755,7 @@ private fun TopScoreBar(
     driveSyncStatus: DriveSyncStatus,
     driveSyncMessage: String?,
     cropFitted: Boolean,
+    isCompact: Boolean,
     onBackToLibrary: () -> Unit,
     onSyncDriveNow: () -> Unit,
     onToggleAutoCrop: () -> Unit,
@@ -745,23 +768,23 @@ private fun TopScoreBar(
         Row(
             modifier = Modifier
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = if (isCompact) 8.dp else 14.dp, vertical = if (isCompact) 8.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 10.dp),
         ) {
-            IconButton(onClick = onBackToLibrary, modifier = Modifier.size(44.dp)) {
+            IconButton(onClick = onBackToLibrary, modifier = Modifier.size(if (isCompact) 40.dp else 44.dp)) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Volver a la biblioteca",
                     tint = Color(0xFFF4F4F5),
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(if (isCompact) 22.dp else 26.dp),
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     color = Color(0xFFF4F4F5),
-                    style = MaterialTheme.typography.titleLarge,
+                    style = if (isCompact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -782,7 +805,7 @@ private fun TopScoreBar(
                     Text(
                         text = subtitle,
                         color = subtitleColor,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = if (isCompact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -791,6 +814,7 @@ private fun TopScoreBar(
             if (driveCanEdit != null) {
                 DriveSyncStatusIndicator(
                     status = driveSyncStatus,
+                    isCompact = isCompact,
                     onRetry = onSyncDriveNow,
                 )
             }
@@ -800,7 +824,10 @@ private fun TopScoreBar(
                 modifier = Modifier.clickable(onClick = onToggleAutoCrop),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(
+                        horizontal = if (isCompact) 10.dp else 14.dp,
+                        vertical = 8.dp,
+                    ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
@@ -808,21 +835,23 @@ private fun TopScoreBar(
                         imageVector = Icons.Default.FitScreen,
                         contentDescription = "Ajustar a la pantalla",
                         tint = if (cropFitted) Color(0xFFF59E0B) else Color(0xFFD4D4D8),
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(if (isCompact) 20.dp else 22.dp),
                     )
-                    Text(
-                        text = "Ajustar",
-                        color = if (cropFitted) Color(0xFFF59E0B) else Color(0xFFD4D4D8),
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                    if (!isCompact) {
+                        Text(
+                            text = "Ajustar",
+                            color = if (cropFitted) Color(0xFFF59E0B) else Color(0xFFD4D4D8),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
                 }
             }
-            IconButton(onClick = onOpenSettings, modifier = Modifier.size(44.dp)) {
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(if (isCompact) 40.dp else 44.dp)) {
                 Icon(
                     imageVector = Icons.Default.Settings,
                     contentDescription = "Ajustes",
                     tint = Color(0xFFE4E4E7),
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(if (isCompact) 22.dp else 26.dp),
                 )
             }
         }
@@ -832,6 +861,7 @@ private fun TopScoreBar(
 @Composable
 private fun DriveSyncStatusIndicator(
     status: DriveSyncStatus,
+    isCompact: Boolean,
     onRetry: () -> Unit,
 ) {
     val tint = when (status) {
@@ -853,9 +883,13 @@ private fun DriveSyncStatusIndicator(
         else -> Icons.Default.CloudUpload
     }
 
+    val showText = !isCompact || status == DriveSyncStatus.ERROR
     val content: @Composable () -> Unit = {
         Row(
-            modifier = Modifier.padding(horizontal = if (status == DriveSyncStatus.ERROR) 12.dp else 6.dp, vertical = 6.dp),
+            modifier = Modifier.padding(
+                horizontal = if (status == DriveSyncStatus.ERROR) 10.dp else 6.dp,
+                vertical = 6.dp,
+            ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -873,11 +907,13 @@ private fun DriveSyncStatusIndicator(
                     modifier = Modifier.size(18.dp),
                 )
             }
-            Text(
-                text = label,
-                color = tint,
-                style = MaterialTheme.typography.labelMedium,
-            )
+            if (showText) {
+                Text(
+                    text = label,
+                    color = tint,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
         }
     }
 
@@ -902,6 +938,7 @@ private fun InkToolbar(
     canRedo: Boolean,
     hasAnnotations: Boolean,
     activePopover: ActivePopover,
+    isCompact: Boolean,
     onToolStateChange: (InkToolState) -> Unit,
     onToggleAutoRecognize: () -> Unit,
     onToggleColorPicker: () -> Unit,
@@ -924,142 +961,293 @@ private fun InkToolbar(
         .coerceIn(0f, 1f)
     val previewDotDp = (5f + normalizedSize * 12f).dp
 
+    val toolBtnSize = if (isCompact) 38.dp else 44.dp
+    val actionBtnSize = if (isCompact) 36.dp else 42.dp
+    val toolIconSize = if (isCompact) 21.dp else 24.dp
+
     Surface(
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(if (isCompact) 22.dp else 26.dp),
         color = Color(0xEB18181B),
         tonalElevation = 6.dp,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ToolToggleIcon(
-                icon = Icons.Default.Edit,
-                contentDescription = "Lápiz",
-                selected = toolState.tool == InkTool.PEN,
-                onClick = { onToolStateChange(toolState.withTool(InkTool.PEN)) },
-            )
-            ToolToggleIcon(
-                icon = Icons.Default.BorderColor,
-                contentDescription = "Subrayador",
-                selected = toolState.tool == InkTool.HIGHLIGHTER,
-                onClick = { onToolStateChange(toolState.withTool(InkTool.HIGHLIGHTER)) },
-            )
-            ToolToggleIcon(
-                icon = Icons.Default.AutoFixNormal,
-                contentDescription = "Goma",
-                selected = toolState.tool == InkTool.ERASER,
-                onClick = { onToolStateChange(toolState.withTool(InkTool.ERASER)) },
-            )
-            ToolToggleIcon(
-                icon = Icons.Default.AutoAwesome,
-                contentDescription = "Autorreconocimiento de símbolos",
-                selected = autoRecognizeEnabled,
-                onClick = onToggleAutoRecognize,
-            )
-
-            ToolbarDivider()
-
-            quickColors.forEach { argb ->
-                ColorDot(
-                    color = Color(argb or 0xFF000000.toInt()),
-                    selected = (argb and 0x00FFFFFF) == activeRgb && toolState.tool != InkTool.ERASER,
-                    onClick = { onToolStateChange(toolState.withActiveColor(argb)) },
-                )
-            }
-
-            // Custom color picker trigger.
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (isCustomColor && toolState.tool != InkTool.ERASER) {
-                            Color(toolState.activeColorArgb or 0xFF000000.toInt())
-                        } else {
-                            Color(0xFF27272A)
-                        },
-                    )
-                    .border(
-                        width = if (activePopover == ActivePopover.COLOR || isCustomColor) 2.5.dp else 1.5.dp,
-                        brush = Brush.sweepGradient(
-                            listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red),
-                        ),
-                        shape = CircleShape,
-                    )
-                    .clickable(onClick = onToggleColorPicker),
-                contentAlignment = Alignment.Center,
+        if (isCompact) {
+            // Compact 2-row dock for phone widths (< 600dp) so every control stays reachable without clipping.
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (!isCustomColor || toolState.tool == InkTool.ERASER) {
-                    Icon(
-                        imageVector = Icons.Default.Palette,
-                        contentDescription = "Selector de color",
-                        tint = Color(0xFFE4E4E7),
-                        modifier = Modifier.size(20.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    ToolToggleIcon(
+                        icon = Icons.Default.Edit,
+                        contentDescription = "Lápiz",
+                        selected = toolState.tool == InkTool.PEN,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onToolStateChange(toolState.withTool(InkTool.PEN)) },
+                    )
+                    ToolToggleIcon(
+                        icon = Icons.Default.BorderColor,
+                        contentDescription = "Subrayador",
+                        selected = toolState.tool == InkTool.HIGHLIGHTER,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onToolStateChange(toolState.withTool(InkTool.HIGHLIGHTER)) },
+                    )
+                    ToolToggleIcon(
+                        icon = Icons.Default.AutoFixNormal,
+                        contentDescription = "Goma",
+                        selected = toolState.tool == InkTool.ERASER,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onToolStateChange(toolState.withTool(InkTool.ERASER)) },
+                    )
+                    ToolToggleIcon(
+                        icon = Icons.Default.AutoAwesome,
+                        contentDescription = "Autorreconocimiento de símbolos",
+                        selected = autoRecognizeEnabled,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = onToggleAutoRecognize,
+                    )
+
+                    ToolbarDivider()
+
+                    IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(actionBtnSize)) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = "Deshacer",
+                            tint = if (canUndo) Color(0xFFF4F4F5) else Color(0xFF52525B),
+                            modifier = Modifier.size(toolIconSize),
+                        )
+                    }
+                    IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(actionBtnSize)) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Redo,
+                            contentDescription = "Rehacer",
+                            tint = if (canRedo) Color(0xFFF4F4F5) else Color(0xFF52525B),
+                            modifier = Modifier.size(toolIconSize),
+                        )
+                    }
+                    IconButton(onClick = onClearPage, enabled = hasAnnotations, modifier = Modifier.size(actionBtnSize)) {
+                        Icon(
+                            Icons.Default.DeleteSweep,
+                            contentDescription = "Borrar página",
+                            tint = if (hasAnnotations) Color(0xFFF87171) else Color(0xFF52525B),
+                            modifier = Modifier.size(toolIconSize),
+                        )
+                    }
+                    ToolToggleIcon(
+                        icon = Icons.Default.TouchApp,
+                        contentDescription = "Permitir dibujar con dedo",
+                        selected = toolState.allowFingerDrawing,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onToolStateChange(toolState.copy(allowFingerDrawing = !toolState.allowFingerDrawing)) },
                     )
                 }
-            }
 
-            // Stroke thickness popover trigger (hidden when erasing).
-            if (toolState.tool != InkTool.ERASER) {
+                if (toolState.tool != InkTool.ERASER) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        quickColors.forEach { argb ->
+                            ColorDot(
+                                color = Color(argb or 0xFF000000.toInt()),
+                                selected = (argb and 0x00FFFFFF) == activeRgb,
+                                size = 32.dp,
+                                onClick = { onToolStateChange(toolState.withActiveColor(argb)) },
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isCustomColor) Color(toolState.activeColorArgb or 0xFF000000.toInt()) else Color(0xFF27272A),
+                                )
+                                .border(
+                                    width = if (activePopover == ActivePopover.COLOR || isCustomColor) 2.5.dp else 1.5.dp,
+                                    brush = Brush.sweepGradient(
+                                        listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red),
+                                    ),
+                                    shape = CircleShape,
+                                )
+                                .clickable(onClick = onToggleColorPicker),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (!isCustomColor) {
+                                Icon(
+                                    imageVector = Icons.Default.Palette,
+                                    contentDescription = "Selector de color",
+                                    tint = Color(0xFFE4E4E7),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        ToolbarDivider()
+
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (activePopover == ActivePopover.SIZE) Color(0x33F59E0B) else Color(0xFF27272A))
+                                .border(
+                                    width = 1.dp,
+                                    color = if (activePopover == ActivePopover.SIZE) Color(0xFFF59E0B) else Color(0xFF3F3F46),
+                                    shape = CircleShape,
+                                )
+                                .clickable(onClick = onToggleSizePicker),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(previewDotDp)
+                                    .clip(CircleShape)
+                                    .background(Color(toolState.activeColorArgb or 0xFF000000.toInt())),
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ToolToggleIcon(
+                    icon = Icons.Default.Edit,
+                    contentDescription = "Lápiz",
+                    selected = toolState.tool == InkTool.PEN,
+                    onClick = { onToolStateChange(toolState.withTool(InkTool.PEN)) },
+                )
+                ToolToggleIcon(
+                    icon = Icons.Default.BorderColor,
+                    contentDescription = "Subrayador",
+                    selected = toolState.tool == InkTool.HIGHLIGHTER,
+                    onClick = { onToolStateChange(toolState.withTool(InkTool.HIGHLIGHTER)) },
+                )
+                ToolToggleIcon(
+                    icon = Icons.Default.AutoFixNormal,
+                    contentDescription = "Goma",
+                    selected = toolState.tool == InkTool.ERASER,
+                    onClick = { onToolStateChange(toolState.withTool(InkTool.ERASER)) },
+                )
+                ToolToggleIcon(
+                    icon = Icons.Default.AutoAwesome,
+                    contentDescription = "Autorreconocimiento de símbolos",
+                    selected = autoRecognizeEnabled,
+                    onClick = onToggleAutoRecognize,
+                )
+
+                ToolbarDivider()
+
+                quickColors.forEach { argb ->
+                    ColorDot(
+                        color = Color(argb or 0xFF000000.toInt()),
+                        selected = (argb and 0x00FFFFFF) == activeRgb && toolState.tool != InkTool.ERASER,
+                        onClick = { onToolStateChange(toolState.withActiveColor(argb)) },
+                    )
+                }
+
+                // Custom color picker trigger.
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .background(if (activePopover == ActivePopover.SIZE) Color(0x33F59E0B) else Color(0xFF27272A))
+                        .background(
+                            if (isCustomColor && toolState.tool != InkTool.ERASER) {
+                                Color(toolState.activeColorArgb or 0xFF000000.toInt())
+                            } else {
+                                Color(0xFF27272A)
+                            },
+                        )
                         .border(
-                            width = 1.dp,
-                            color = if (activePopover == ActivePopover.SIZE) Color(0xFFF59E0B) else Color(0xFF3F3F46),
+                            width = if (activePopover == ActivePopover.COLOR || isCustomColor) 2.5.dp else 1.5.dp,
+                            brush = Brush.sweepGradient(
+                                listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red),
+                            ),
                             shape = CircleShape,
                         )
-                        .clickable(onClick = onToggleSizePicker),
+                        .clickable(onClick = onToggleColorPicker),
                     contentAlignment = Alignment.Center,
                 ) {
+                    if (!isCustomColor || toolState.tool == InkTool.ERASER) {
+                        Icon(
+                            imageVector = Icons.Default.Palette,
+                            contentDescription = "Selector de color",
+                            tint = Color(0xFFE4E4E7),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                // Stroke thickness popover trigger (hidden when erasing).
+                if (toolState.tool != InkTool.ERASER) {
                     Box(
                         modifier = Modifier
-                            .size(previewDotDp)
+                            .size(42.dp)
                             .clip(CircleShape)
-                            .background(Color(toolState.activeColorArgb or 0xFF000000.toInt())),
+                            .background(if (activePopover == ActivePopover.SIZE) Color(0x33F59E0B) else Color(0xFF27272A))
+                            .border(
+                                width = 1.dp,
+                                color = if (activePopover == ActivePopover.SIZE) Color(0xFFF59E0B) else Color(0xFF3F3F46),
+                                shape = CircleShape,
+                            )
+                            .clickable(onClick = onToggleSizePicker),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(previewDotDp)
+                                .clip(CircleShape)
+                                .background(Color(toolState.activeColorArgb or 0xFF000000.toInt())),
+                        )
+                    }
+                }
+
+                ToolbarDivider()
+
+                IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(42.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Undo,
+                        contentDescription = "Deshacer",
+                        tint = if (canUndo) Color(0xFFF4F4F5) else Color(0xFF52525B),
+                        modifier = Modifier.size(24.dp),
                     )
                 }
-            }
+                IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(42.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Redo,
+                        contentDescription = "Rehacer",
+                        tint = if (canRedo) Color(0xFFF4F4F5) else Color(0xFF52525B),
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+                IconButton(onClick = onClearPage, enabled = hasAnnotations, modifier = Modifier.size(42.dp)) {
+                    Icon(
+                        Icons.Default.DeleteSweep,
+                        contentDescription = "Borrar página",
+                        tint = if (hasAnnotations) Color(0xFFF87171) else Color(0xFF52525B),
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
 
-            ToolbarDivider()
+                ToolbarDivider()
 
-            IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(42.dp)) {
-                Icon(
-                    Icons.AutoMirrored.Filled.Undo,
-                    contentDescription = "Deshacer",
-                    tint = if (canUndo) Color(0xFFF4F4F5) else Color(0xFF52525B),
-                    modifier = Modifier.size(24.dp),
+                ToolToggleIcon(
+                    icon = Icons.Default.TouchApp,
+                    contentDescription = "Permitir dibujar con dedo",
+                    selected = toolState.allowFingerDrawing,
+                    onClick = { onToolStateChange(toolState.copy(allowFingerDrawing = !toolState.allowFingerDrawing)) },
                 )
             }
-            IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(42.dp)) {
-                Icon(
-                    Icons.AutoMirrored.Filled.Redo,
-                    contentDescription = "Rehacer",
-                    tint = if (canRedo) Color(0xFFF4F4F5) else Color(0xFF52525B),
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-            IconButton(onClick = onClearPage, enabled = hasAnnotations, modifier = Modifier.size(42.dp)) {
-                Icon(
-                    Icons.Default.DeleteSweep,
-                    contentDescription = "Borrar página",
-                    tint = if (hasAnnotations) Color(0xFFF87171) else Color(0xFF52525B),
-                    modifier = Modifier.size(24.dp),
-                )
-            }
-
-            ToolbarDivider()
-
-            ToolToggleIcon(
-                icon = Icons.Default.TouchApp,
-                contentDescription = "Permitir dibujar con dedo",
-                selected = toolState.allowFingerDrawing,
-                onClick = { onToolStateChange(toolState.copy(allowFingerDrawing = !toolState.allowFingerDrawing)) },
-            )
         }
     }
 }
@@ -1143,6 +1331,7 @@ private fun StrokeSizePopover(
 @Composable
 private fun ColorPickerPopover(
     currentOpaqueArgb: Int,
+    isCompact: Boolean,
     onColorSelected: (Int) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1166,7 +1355,7 @@ private fun ColorPickerPopover(
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 360.dp)
+                .widthIn(max = if (isCompact) 320.dp else 360.dp)
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1185,16 +1374,35 @@ private fun ColorPickerPopover(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                swatches.forEach { argb ->
-                    ColorDot(
-                        color = Color(argb),
-                        selected = (argb and 0x00FFFFFF) == (currentOpaqueArgb and 0x00FFFFFF),
-                        onClick = { onColorSelected(argb) },
-                    )
+            if (isCompact) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    swatches.chunked(5).forEach { rowSwatches ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                        ) {
+                            rowSwatches.forEach { argb ->
+                                ColorDot(
+                                    color = Color(argb),
+                                    selected = (argb and 0x00FFFFFF) == (currentOpaqueArgb and 0x00FFFFFF),
+                                    onClick = { onColorSelected(argb) },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    swatches.forEach { argb ->
+                        ColorDot(
+                            color = Color(argb),
+                            selected = (argb and 0x00FFFFFF) == (currentOpaqueArgb and 0x00FFFFFF),
+                            onClick = { onColorSelected(argb) },
+                        )
+                    }
                 }
             }
 
@@ -1239,11 +1447,13 @@ private fun ToolToggleIcon(
     icon: ImageVector,
     contentDescription: String,
     selected: Boolean,
+    size: androidx.compose.ui.unit.Dp = 44.dp,
+    iconSize: androidx.compose.ui.unit.Dp = 24.dp,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(size)
             .clip(CircleShape)
             .background(if (selected) Color(0x33F59E0B) else Color.Transparent)
             .clickable(onClick = onClick),
@@ -1253,7 +1463,7 @@ private fun ToolToggleIcon(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = if (selected) Color(0xFFF59E0B) else Color(0xFFE4E4E7),
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier.size(iconSize),
         )
     }
 }
@@ -1262,11 +1472,12 @@ private fun ToolToggleIcon(
 private fun ColorDot(
     color: Color,
     selected: Boolean,
+    size: androidx.compose.ui.unit.Dp = 34.dp,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(size)
             .clip(CircleShape)
             .border(
                 width = if (selected) 2.5.dp else 1.dp,

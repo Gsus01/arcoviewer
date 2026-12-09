@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,6 +90,7 @@ fun ProgramOrderPopup(
         }
     }
 
+    val isCompact = LocalConfiguration.current.screenWidthDp < 600
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -98,8 +100,9 @@ fun ProgramOrderPopup(
             color = Color(0xF718181B),
             tonalElevation = 10.dp,
             modifier = Modifier
-                .padding(horizontal = 24.dp, vertical = 32.dp)
-                .widthIn(min = 320.dp, max = 440.dp)
+                .padding(horizontal = if (isCompact) 14.dp else 24.dp, vertical = 28.dp)
+                .fillMaxWidth()
+                .widthIn(max = 440.dp)
                 .border(1.dp, Color(0xFF2E2E36), RoundedCornerShape(24.dp)),
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
