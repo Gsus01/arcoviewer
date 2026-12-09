@@ -39,7 +39,13 @@ import com.arcoviewer.app.drive.OfflineStatus
 import com.arcoviewer.app.drive.PinLinkResult
 import com.arcoviewer.app.drive.SyncItemResult
 import com.arcoviewer.app.ink.DocumentUndoHistory
+import com.arcoviewer.app.ink.InkTool
 import com.arcoviewer.app.ink.ScoreAnnotationView
+import com.arcoviewer.app.music.MusicSymbolAnnotation
+import com.arcoviewer.app.music.MusicSymbolRecognizer
+import com.arcoviewer.app.music.StrokeGroupBounds
+import com.arcoviewer.app.music.StrokeRasterizer
+import com.arcoviewer.app.music.SymbolCategory
 import com.arcoviewer.app.pdf.PdfDocumentController
 import com.arcoviewer.app.pdf.ReadingMode
 import com.arcoviewer.app.storage.LocalBrowserItem
@@ -77,6 +83,20 @@ private data class ActiveFolderProgram(
     val entries: List<ProgramScoreEntry> = emptyList(),
 )
 
+private data class PageAnnotations(
+    val strokes: List<Stroke> = emptyList(),
+    val symbols: List<MusicSymbolAnnotation> = emptyList(),
+)
+
+private data class PendingRecognitionGroup(
+    val documentId: String,
+    val pageIndex: Int,
+    val strokes: List<Stroke>,
+    val bounds: StrokeGroupBounds,
+    val colorArgb: Int,
+    val strokeWidth: Float,
+)
+
 class MainActivity : ComponentActivity() {
 
     private lateinit var strokeStore: StrokeStore
@@ -84,14 +104,17 @@ class MainActivity : ComponentActivity() {
     private lateinit var driveAuth: DriveAuthManager
     private lateinit var driveRepository: DriveRepository
     private lateinit var driveSyncEngine: DriveSyncEngine
+    private lateinit var symbolRecognizer: MusicSymbolRecognizer
 
     private var controller: PdfDocumentController? = null
     private var annotationViewRef: ScoreAnnotationView? = null
     private val inFlightPages = mutableSetOf<Int>()
     private val saveJobs = mutableMapOf<String, Job>()
     private var driveSyncDebounceJob: Job? = null
+    private var pendingRecogGroup: PendingRecognitionGroup? = null
+    private var recogTimerJob: Job? = null
     private var folderItemsJob: Job? = null
-    private val history = DocumentUndoHistory<List<Stroke>>()
+    private val history = DocumentUndoHistory<PageAnnotations>()
 
     private var lastStylusButtonTimeMs = 0L
     private var lastStylusButtonId = -1
@@ -176,10 +199,27 @@ class MainActivity : ComponentActivity() {
         driveDao = ArcoDatabase.getInstance(this).driveDao()
         driveRepository = DriveRepository(this, driveDao, strokeStore = strokeStore)
         driveSyncEngine = DriveSyncEngine(this, driveDao, strokeStore)
+        symbolRecognizer = MusicSymbolRecognizer(this)
 
-        val savedModeName = getPreferences(MODE_PRIVATE).getString(PREF_READING_MODE, ReadingMode.CONTINUOUS.name)
+        val prefs = getPreferences(MODE_PRIVATE)
+        val savedModeName = prefs.getString(PREF_READING_MODE, ReadingMode.CONTINUOUS.name)
         val savedMode = ReadingMode.entries.firstOrNull { it.name == savedModeName } ?: ReadingMode.CONTINUOUS
-        uiState = uiState.copy(readingMode = savedMode)
+        val savedHalfPageTurn = prefs.getBoolean(PREF_HALF_PAGE_TURN, false)
+        val savedAutoRecognize = prefs.getBoolean(PREF_AUTO_RECOGNIZE, false)
+        val savedCategoriesRaw = prefs.getStringSet(PREF_ENABLED_SYMBOL_CATEGORIES, null)
+        val savedCategories = if (savedCategoriesRaw == null) {
+            SymbolCategory.DEFAULT_ENABLED
+        } else {
+            savedCategoriesRaw.mapNotNull { name ->
+                SymbolCategory.entries.firstOrNull { it.name == name }
+            }.toSet()
+        }
+        uiState = uiState.copy(
+            readingMode = savedMode,
+            halfPageTurnEnabled = savedHalfPageTurn,
+            autoRecognizeEnabled = savedAutoRecognize,
+            enabledSymbolCategories = savedCategories,
+        )
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         configureImmersiveMode()
@@ -296,7 +336,11 @@ class MainActivity : ComponentActivity() {
                         if (uiState.settingsOpen) {
                             SettingsDialog(
                                 readingMode = uiState.readingMode,
+                                halfPageTurnEnabled = uiState.halfPageTurnEnabled,
+                                enabledSymbolCategories = uiState.enabledSymbolCategories,
                                 onReadingModeChange = { mode -> changeReadingMode(mode) },
+                                onHalfPageTurnEnabledChange = { enabled -> setHalfPageTurnEnabled(enabled) },
+                                onToggleSymbolCategory = { category -> toggleSymbolCategory(category) },
                                 onDismiss = { uiState = uiState.copy(settingsOpen = false) },
                             )
                         }
@@ -306,12 +350,13 @@ class MainActivity : ComponentActivity() {
                         state = uiState,
                         onViewCreated = { annotationViewRef = it },
                         onOpenLibrary = {
+                            flushPendingRecognitionNow()
                             flushPendingDriveSyncIfNeeded()
                             activeScreen = AppScreen.LIBRARY
                         },
                         onOpenPdf = { openPdfLauncher.launch(arrayOf("application/pdf")) },
-                        onPreviousPage = { goToPage(uiState.pageIndex - 1) },
-                        onNextPage = { goToPage(uiState.pageIndex + 1) },
+                        onPreviousPage = { stepSinglePage(-1) },
+                        onNextPage = { stepSinglePage(+1) },
                         onPreviousScore = { stepProgramScore(-1) },
                         onNextScore = { stepProgramScore(+1) },
                         onSelectProgramScore = { entry -> openFromActiveProgram(entry) },
@@ -349,11 +394,19 @@ class MainActivity : ComponentActivity() {
                         onOpenSettings = { uiState = uiState.copy(settingsOpen = true) },
                         onCloseSettings = { uiState = uiState.copy(settingsOpen = false) },
                         onReadingModeChange = { mode -> changeReadingMode(mode) },
+                        onHalfPageTurnEnabledChange = { enabled -> setHalfPageTurnEnabled(enabled) },
+                        onToggleAutoRecognize = { toggleAutoRecognize() },
+                        onToggleSymbolCategory = { category -> toggleSymbolCategory(category) },
                         onToolStateChange = { uiState = uiState.copy(toolState = it) },
-                        onStrokesCommitted = { pageIdx, strokes -> commitStrokes(pageIdx, strokes) },
+                        onAnnotationsCommitted = { pageIdx, strokes, symbols, added ->
+                            commitAnnotations(pageIdx, strokes, symbols, added)
+                        },
                         onUndo = { applyUndo() },
                         onRedo = { applyRedo() },
-                        onClearCurrentPage = { commitStrokes(uiState.pageIndex, emptyList()) },
+                        onClearCurrentPage = {
+                            cancelPendingRecognition()
+                            commitAnnotations(uiState.pageIndex, emptyList(), emptyList(), emptyList())
+                        },
                     )
                 }
             }
@@ -370,6 +423,7 @@ class MainActivity : ComponentActivity() {
         getPreferences(MODE_PRIVATE).edit().putString(PREF_READING_MODE, mode.name).apply()
         uiState = uiState.copy(
             readingMode = mode,
+            halfTurnActive = false,
             cropFitted = true,
             cropCommandSeq = uiState.cropCommandSeq + 1,
             cropCommandValue = true,
@@ -378,6 +432,37 @@ class MainActivity : ComponentActivity() {
             ensurePageLoaded(uiState.pageIndex)
             ensurePageLoaded(uiState.pageIndex + 1)
         }
+    }
+
+    private fun setHalfPageTurnEnabled(enabled: Boolean) {
+        getPreferences(MODE_PRIVATE).edit().putBoolean(PREF_HALF_PAGE_TURN, enabled).apply()
+        uiState = uiState.copy(
+            halfPageTurnEnabled = enabled,
+            halfTurnActive = if (enabled) uiState.halfTurnActive else false,
+        )
+    }
+
+    private fun toggleAutoRecognize() {
+        val next = !uiState.autoRecognizeEnabled
+        getPreferences(MODE_PRIVATE).edit().putBoolean(PREF_AUTO_RECOGNIZE, next).apply()
+        if (!next) cancelPendingRecognition()
+        uiState = uiState.copy(
+            autoRecognizeEnabled = next,
+            toolState = if (next && uiState.toolState.tool != InkTool.PEN) {
+                uiState.toolState.withTool(InkTool.PEN)
+            } else {
+                uiState.toolState
+            },
+        )
+    }
+
+    private fun toggleSymbolCategory(category: SymbolCategory) {
+        val current = uiState.enabledSymbolCategories
+        val updated = if (category in current) current - category else current + category
+        getPreferences(MODE_PRIVATE).edit()
+            .putStringSet(PREF_ENABLED_SYMBOL_CATEGORIES, updated.map { it.name }.toSet())
+            .apply()
+        uiState = uiState.copy(enabledSymbolCategories = updated)
     }
 
     // ---- Favorites & per-folder concert program order ----
@@ -939,9 +1024,11 @@ class MainActivity : ComponentActivity() {
             val restored = driveSyncEngine.restoreReadOnlyBackupIfNeeded(auth.accessToken, fileId)
             if (restored && uiState.driveFileId == fileId) {
                 val allStrokes = strokeStore.loadAllPages("drive_$fileId")
-                if (uiState.driveFileId == fileId && allStrokes.isNotEmpty()) {
+                val allSymbols = strokeStore.loadAllPageSymbols("drive_$fileId")
+                if (uiState.driveFileId == fileId && (allStrokes.isNotEmpty() || allSymbols.isNotEmpty())) {
                     uiState = uiState.copy(
                         strokesByPage = uiState.strokesByPage + allStrokes,
+                        symbolsByPage = uiState.symbolsByPage + allSymbols,
                         driveSyncStatus = DriveSyncStatus.SYNCED,
                         driveSyncMessage = "Anotaciones privadas restauradas",
                     )
@@ -1173,7 +1260,7 @@ class MainActivity : ComponentActivity() {
                     if (uiState.readingMode == ReadingMode.CONTINUOUS) {
                         annotationViewRef?.scrollContinuousByScreenFraction(0.85f)
                     } else {
-                        goToPage(uiState.pageIndex + 1)
+                        stepSinglePage(+1)
                     }
                     return true
                 }
@@ -1184,7 +1271,7 @@ class MainActivity : ComponentActivity() {
                     if (uiState.readingMode == ReadingMode.CONTINUOUS) {
                         annotationViewRef?.scrollContinuousByScreenFraction(-0.85f)
                     } else {
-                        goToPage(uiState.pageIndex - 1)
+                        stepSinglePage(-1)
                     }
                     return true
                 }
@@ -1228,6 +1315,7 @@ class MainActivity : ComponentActivity() {
         driveHasPendingSync: Boolean,
         programEntryId: String?,
     ) {
+        flushPendingRecognitionNow()
         flushPendingDriveSyncIfNeeded()
         inFlightPages.clear()
         history.clear()
@@ -1246,10 +1334,12 @@ class MainActivity : ComponentActivity() {
             programEntries = prog?.entries.orEmpty(),
             activeProgramEntryId = programEntryId,
             pageIndex = 0,
+            halfTurnActive = false,
             pageCount = newController.pageCount,
             pageDimensions = newController.pageDimensions,
             renderedPages = emptyMap(),
             strokesByPage = emptyMap(),
+            symbolsByPage = emptyMap(),
             canUndo = false,
             canRedo = false,
             cropFitted = true,
@@ -1261,11 +1351,33 @@ class MainActivity : ComponentActivity() {
         ensurePageLoaded(1)
     }
 
+    private fun stepSinglePage(delta: Int) {
+        if (uiState.readingMode == ReadingMode.SINGLE_PAGE && uiState.halfPageTurnEnabled) {
+            if (delta > 0) {
+                if (!uiState.halfTurnActive && uiState.pageIndex + 1 < uiState.pageCount) {
+                    uiState = uiState.copy(halfTurnActive = true)
+                    ensurePageLoaded(uiState.pageIndex + 1)
+                    ensurePageLoaded(uiState.pageIndex + 2)
+                } else if (uiState.halfTurnActive) {
+                    goToPage(uiState.pageIndex + 1)
+                }
+            } else if (delta < 0) {
+                if (uiState.halfTurnActive) {
+                    uiState = uiState.copy(halfTurnActive = false)
+                } else {
+                    goToPage(uiState.pageIndex - 1)
+                }
+            }
+            return
+        }
+        goToPage(uiState.pageIndex + delta)
+    }
+
     private fun goToPage(target: Int) {
         val doc = controller ?: return
         val clamped = target.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
-        if (clamped == uiState.pageIndex && uiState.renderedPages[clamped] != null) return
-        uiState = uiState.copy(pageIndex = clamped)
+        if (clamped == uiState.pageIndex && !uiState.halfTurnActive && uiState.renderedPages[clamped] != null) return
+        uiState = uiState.copy(pageIndex = clamped, halfTurnActive = false)
         ensurePageLoaded(clamped)
         ensurePageLoaded(clamped + 1)
         ensurePageLoaded(clamped - 1)
@@ -1276,7 +1388,8 @@ class MainActivity : ComponentActivity() {
         if (pageIndex !in 0 until doc.pageCount) return
         val hasBitmap = uiState.renderedPages.containsKey(pageIndex)
         val hasStrokes = uiState.strokesByPage.containsKey(pageIndex)
-        if (hasBitmap && hasStrokes) return
+        val hasSymbols = uiState.symbolsByPage.containsKey(pageIndex)
+        if (hasBitmap && hasStrokes && hasSymbols) return
         if (!inFlightPages.add(pageIndex)) return
 
         val docId = doc.documentId
@@ -1288,6 +1401,11 @@ class MainActivity : ComponentActivity() {
                     uiState.strokesByPage[pageIndex].orEmpty()
                 } else {
                     strokeStore.loadPage(docId, pageIndex)
+                }
+                val symbols = if (hasSymbols) {
+                    uiState.symbolsByPage[pageIndex].orEmpty()
+                } else {
+                    strokeStore.loadPageSymbols(docId, pageIndex)
                 }
 
                 if (controller?.documentId != docId) return@launch
@@ -1302,9 +1420,15 @@ class MainActivity : ComponentActivity() {
                 } else {
                     uiState.strokesByPage
                 }
+                val updatedSymbols = if (!uiState.symbolsByPage.containsKey(pageIndex)) {
+                    uiState.symbolsByPage + (pageIndex to symbols)
+                } else {
+                    uiState.symbolsByPage
+                }
                 uiState = uiState.copy(
                     renderedPages = updatedPages,
                     strokesByPage = updatedStrokes,
+                    symbolsByPage = updatedSymbols,
                 )
             } finally {
                 inFlightPages.remove(pageIndex)
@@ -1323,38 +1447,156 @@ class MainActivity : ComponentActivity() {
             .associate { it.key to it.value }
     }
 
-    private fun commitStrokes(pageIndex: Int, newStrokes: List<Stroke>) {
-        val previous = uiState.strokesByPage[pageIndex].orEmpty()
-        history.record(pageIndex, previous, newStrokes)
+    private fun commitAnnotations(
+        pageIndex: Int,
+        newStrokes: List<Stroke>,
+        newSymbols: List<MusicSymbolAnnotation>,
+        newlyAddedStrokes: List<Stroke>,
+    ) {
+        val prev = PageAnnotations(
+            strokes = uiState.strokesByPage[pageIndex].orEmpty(),
+            symbols = uiState.symbolsByPage[pageIndex].orEmpty(),
+        )
+        val next = PageAnnotations(strokes = newStrokes, symbols = newSymbols)
+        history.record(pageIndex, prev, next)
         uiState = uiState.copy(
             strokesByPage = uiState.strokesByPage + (pageIndex to newStrokes),
+            symbolsByPage = uiState.symbolsByPage + (pageIndex to newSymbols),
             canUndo = history.canUndo,
             canRedo = history.canRedo,
         )
-        persistPage(pageIndex, newStrokes)
+        persistPage(pageIndex, newStrokes, newSymbols)
+
+        if (uiState.autoRecognizeEnabled &&
+            uiState.toolState.tool == InkTool.PEN &&
+            newlyAddedStrokes.isNotEmpty() &&
+            uiState.enabledSymbolCategories.isNotEmpty()
+        ) {
+            enqueueStrokesForRecognition(pageIndex, newlyAddedStrokes)
+        }
+    }
+
+    private fun enqueueStrokesForRecognition(pageIndex: Int, newlyAddedStrokes: List<Stroke>) {
+        val docId = controller?.documentId ?: return
+        val newPolys = newlyAddedStrokes.map { StrokeRasterizer.extractPoints(it) }.filter { it.isNotEmpty() }
+        val newBounds = StrokeRasterizer.computeBounds(newPolys) ?: return
+        val colorArgb = uiState.toolState.activeColorArgb
+        val strokeWidth = uiState.toolState.activeSize
+
+        val existing = pendingRecogGroup
+        if (existing != null &&
+            existing.documentId == docId &&
+            existing.pageIndex == pageIndex &&
+            existing.strokes.size + newlyAddedStrokes.size <= 5 &&
+            StrokeRasterizer.isSpatiallyClose(existing.bounds, newBounds)
+        ) {
+            val mergedBounds = StrokeGroupBounds(
+                minX = minOf(existing.bounds.minX, newBounds.minX),
+                minY = minOf(existing.bounds.minY, newBounds.minY),
+                maxX = maxOf(existing.bounds.maxX, newBounds.maxX),
+                maxY = maxOf(existing.bounds.maxY, newBounds.maxY),
+            )
+            pendingRecogGroup = existing.copy(
+                strokes = existing.strokes + newlyAddedStrokes,
+                bounds = mergedBounds,
+            )
+        } else {
+            // Immediately finalize previous group when musician moves to another spot on the score.
+            if (existing != null) {
+                recogTimerJob?.cancel()
+                pendingRecogGroup = null
+                runRecognitionForGroup(existing)
+            }
+            pendingRecogGroup = PendingRecognitionGroup(
+                documentId = docId,
+                pageIndex = pageIndex,
+                strokes = newlyAddedStrokes,
+                bounds = newBounds,
+                colorArgb = colorArgb,
+                strokeWidth = strokeWidth,
+            )
+        }
+
+        recogTimerJob?.cancel()
+        recogTimerJob = lifecycleScope.launch {
+            delay(RECOGNITION_GROUP_TIMEOUT_MS)
+            val group = pendingRecogGroup ?: return@launch
+            pendingRecogGroup = null
+            runRecognitionForGroup(group)
+        }
+    }
+
+    private fun flushPendingRecognitionNow() {
+        recogTimerJob?.cancel()
+        val group = pendingRecogGroup ?: return
+        pendingRecogGroup = null
+        runRecognitionForGroup(group)
+    }
+
+    private fun cancelPendingRecognition() {
+        recogTimerJob?.cancel()
+        pendingRecogGroup = null
+    }
+
+    private fun runRecognitionForGroup(group: PendingRecognitionGroup) {
+        val categories = uiState.enabledSymbolCategories
+        if (categories.isEmpty()) return
+        lifecycleScope.launch {
+            val outcome = symbolRecognizer.recognize(
+                strokes = group.strokes,
+                enabledCategories = categories,
+                colorArgb = group.colorArgb,
+                strokeWidth = group.strokeWidth,
+            ) ?: return@launch
+
+            if (controller?.documentId != group.documentId) return@launch
+            val currentStrokes = uiState.strokesByPage[group.pageIndex].orEmpty()
+            // Only swap if every stroke in the group is still present (not undone or erased).
+            val allStillPresent = group.strokes.all { target -> currentStrokes.any { it === target } }
+            if (!allStillPresent) return@launch
+
+            val remainingStrokes = currentStrokes.filterNot { candidate ->
+                group.strokes.any { it === candidate }
+            }
+            val updatedSymbols = uiState.symbolsByPage[group.pageIndex].orEmpty() + outcome.symbol
+            commitAnnotations(
+                pageIndex = group.pageIndex,
+                newStrokes = remainingStrokes,
+                newSymbols = updatedSymbols,
+                newlyAddedStrokes = emptyList(),
+            )
+        }
     }
 
     private fun applyUndo() {
+        cancelPendingRecognition()
         val edit = history.undo() ?: return
         uiState = uiState.copy(
-            strokesByPage = uiState.strokesByPage + (edit.pageIndex to edit.before),
+            strokesByPage = uiState.strokesByPage + (edit.pageIndex to edit.before.strokes),
+            symbolsByPage = uiState.symbolsByPage + (edit.pageIndex to edit.before.symbols),
             canUndo = history.canUndo,
             canRedo = history.canRedo,
         )
-        persistPage(edit.pageIndex, edit.before)
+        persistPage(edit.pageIndex, edit.before.strokes, edit.before.symbols)
     }
 
     private fun applyRedo() {
+        cancelPendingRecognition()
         val edit = history.redo() ?: return
         uiState = uiState.copy(
-            strokesByPage = uiState.strokesByPage + (edit.pageIndex to edit.after),
+            strokesByPage = uiState.strokesByPage + (edit.pageIndex to edit.after.strokes),
+            symbolsByPage = uiState.symbolsByPage + (edit.pageIndex to edit.after.symbols),
             canUndo = history.canUndo,
             canRedo = history.canRedo,
         )
-        persistPage(edit.pageIndex, edit.after)
+        persistPage(edit.pageIndex, edit.after.strokes, edit.after.symbols)
     }
 
-    private fun persistPage(pageIndex: Int, strokes: List<Stroke>) {
+    private fun persistPage(
+        pageIndex: Int,
+        strokes: List<Stroke>,
+        symbols: List<MusicSymbolAnnotation>,
+    ) {
         val doc = controller ?: return
         val docId = doc.documentId
         val driveFileId = if (docId.startsWith("drive_")) docId.removePrefix("drive_") else null
@@ -1373,6 +1615,7 @@ class MainActivity : ComponentActivity() {
         saveJobs[jobKey] = lifecycleScope.launch {
             try {
                 strokeStore.savePage(docId, pageIndex, strokes)
+                strokeStore.savePageSymbols(docId, pageIndex, symbols)
                 if (driveFileId != null) {
                     driveDao.markPendingSync(driveFileId, pending = true, error = null)
                     DriveSyncWorker.enqueue(this@MainActivity)
@@ -1393,6 +1636,8 @@ class MainActivity : ComponentActivity() {
         name.removeSuffix(".pdf").removeSuffix(".PDF")
 
     override fun onDestroy() {
+        cancelPendingRecognition()
+        symbolRecognizer.close()
         controller?.close()
         controller = null
         super.onDestroy()
@@ -1400,10 +1645,14 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val PREF_READING_MODE = "reading_mode"
+        private const val PREF_HALF_PAGE_TURN = "half_page_turn"
+        private const val PREF_AUTO_RECOGNIZE = "auto_recognize"
+        private const val PREF_ENABLED_SYMBOL_CATEGORIES = "enabled_symbol_categories"
         private const val MAX_RESIDENT_BITMAPS = 6
         private const val SCAN_STYLUS_BTN_1 = 104
         private const val SCAN_STYLUS_BTN_2 = 109
         private const val STYLUS_DEBOUNCE_MS = 250L
         private const val DRIVE_SYNC_DEBOUNCE_MS = 2500L
+        private const val RECOGNITION_GROUP_TIMEOUT_MS = 520L
     }
 }

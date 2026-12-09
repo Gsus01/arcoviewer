@@ -3,6 +3,7 @@ package com.arcoviewer.app.drive
 import android.content.Context
 import android.util.Log
 import com.arcoviewer.app.data.DriveDao
+import com.arcoviewer.app.music.MusicSymbolRenderer
 import com.arcoviewer.app.pdf.PdfInkExporter
 import com.arcoviewer.app.storage.StrokeStore
 import kotlinx.coroutines.sync.Mutex
@@ -32,6 +33,8 @@ class DriveSyncEngine(
     private val strokeStore: StrokeStore,
     private val api: DriveApiClient = DriveApiClient(),
 ) {
+    private val appContext = context.applicationContext
+    private val symbolRenderer by lazy { MusicSymbolRenderer(appContext) }
     private val cacheDir = File(context.filesDir, "drive_cache").apply { mkdirs() }
     private val tempDir = File(context.cacheDir, "drive_sync_tmp").apply { mkdirs() }
 
@@ -103,12 +106,15 @@ class DriveSyncEngine(
         }
 
         val strokesByPage = strokeStore.loadAllPages(documentId)
+        val symbolsByPage = strokeStore.loadAllPageSymbols(documentId)
         val uploadTmp = File(tempDir, "${fileId}_upload.pdf")
         try {
             PdfInkExporter.exportWithStrokes(
                 basePdf = basePdf,
                 destPdf = uploadTmp,
                 strokesByPage = strokesByPage,
+                symbolsByPage = symbolsByPage,
+                symbolRenderer = if (symbolsByPage.isNotEmpty()) symbolRenderer else null,
             )
             val updated = api.uploadPdfContent(accessToken, fileId, uploadTmp)
             val editedMidFlight = currentEditVersion(fileId) != startVersion

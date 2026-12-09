@@ -20,13 +20,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixNormal
 import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.Close
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +59,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -77,6 +82,8 @@ import androidx.ink.strokes.Stroke
 import com.arcoviewer.app.ink.InkTool
 import com.arcoviewer.app.ink.InkToolState
 import com.arcoviewer.app.ink.ScoreAnnotationView
+import com.arcoviewer.app.music.MusicSymbolAnnotation
+import com.arcoviewer.app.music.SymbolCategory
 import com.arcoviewer.app.pdf.PageDimensions
 import com.arcoviewer.app.pdf.ReadingMode
 import com.arcoviewer.app.pdf.RenderedPage
@@ -104,9 +111,14 @@ data class ScoreViewerUiState(
     val pageDimensions: List<PageDimensions> = emptyList(),
     val renderedPages: Map<Int, RenderedPage> = emptyMap(),
     val strokesByPage: Map<Int, List<Stroke>> = emptyMap(),
+    val symbolsByPage: Map<Int, List<MusicSymbolAnnotation>> = emptyMap(),
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val readingMode: ReadingMode = ReadingMode.CONTINUOUS,
+    val halfPageTurnEnabled: Boolean = false,
+    val halfTurnActive: Boolean = false,
+    val autoRecognizeEnabled: Boolean = false,
+    val enabledSymbolCategories: Set<SymbolCategory> = SymbolCategory.DEFAULT_ENABLED,
     val cropFitted: Boolean = true,
     val cropCommandSeq: Int = 0,
     val cropCommandValue: Boolean = true,
@@ -143,8 +155,11 @@ fun ScoreViewerScreen(
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
     onReadingModeChange: (ReadingMode) -> Unit,
+    onHalfPageTurnEnabledChange: (Boolean) -> Unit,
+    onToggleAutoRecognize: () -> Unit,
+    onToggleSymbolCategory: (SymbolCategory) -> Unit,
     onToolStateChange: (InkToolState) -> Unit,
-    onStrokesCommitted: (Int, List<Stroke>) -> Unit,
+    onAnnotationsCommitted: (Int, List<Stroke>, List<MusicSymbolAnnotation>, List<Stroke>) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onClearCurrentPage: () -> Unit,
@@ -175,7 +190,7 @@ fun ScoreViewerScreen(
                 }
             },
             update = { view ->
-                view.onStrokesCommitted = onStrokesCommitted
+                view.onAnnotationsCommitted = onAnnotationsCommitted
                 view.onPreviousPage = onPreviousPage
                 view.onNextPage = onNextPage
                 view.onVisiblePageChanged = onVisiblePageChanged
@@ -188,10 +203,12 @@ fun ScoreViewerScreen(
                 view.updateState(
                     documentKey = state.documentId,
                     readingMode = state.readingMode,
+                    halfTurnActive = state.halfTurnActive,
                     pageDimensions = state.pageDimensions,
                     singlePageIndex = state.pageIndex,
                     renderedPages = state.renderedPages,
                     strokesByPage = state.strokesByPage,
+                    symbolsByPage = state.symbolsByPage,
                     toolState = state.toolState,
                     cropAxisLocked = state.cropFitted,
                 )
@@ -212,8 +229,13 @@ fun ScoreViewerScreen(
             shape = RoundedCornerShape(14.dp),
             color = Color(0x88141416),
         ) {
+            val pageBadgeText = if (state.readingMode == ReadingMode.SINGLE_PAGE && state.halfTurnActive && state.pageIndex + 1 < state.pageCount) {
+                "${state.pageIndex + 1}→${state.pageIndex + 2} / ${state.pageCount}"
+            } else {
+                "${state.pageIndex + 1} / ${state.pageCount}"
+            }
             Text(
-                text = "${state.pageIndex + 1} / ${state.pageCount}",
+                text = pageBadgeText,
                 color = Color(0xFFE4E4E7),
                 style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -232,6 +254,7 @@ fun ScoreViewerScreen(
         ) {
             CollapsedToolPill(
                 toolState = state.toolState,
+                autoRecognizeEnabled = state.autoRecognizeEnabled,
                 onClick = onToggleToolbar,
             )
         }
@@ -277,6 +300,7 @@ fun ScoreViewerScreen(
                 .padding(bottom = 20.dp, start = 16.dp, end = 16.dp),
         ) {
             val currentPageStrokes = state.strokesByPage[state.pageIndex].orEmpty()
+            val currentPageSymbols = state.symbolsByPage[state.pageIndex].orEmpty()
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 AnimatedVisibility(visible = activePopover == ActivePopover.COLOR) {
                     ColorPickerPopover(
@@ -321,9 +345,10 @@ fun ScoreViewerScreen(
 
                 InkToolbar(
                     toolState = state.toolState,
+                    autoRecognizeEnabled = state.autoRecognizeEnabled,
                     canUndo = state.canUndo,
                     canRedo = state.canRedo,
-                    hasStrokes = currentPageStrokes.isNotEmpty(),
+                    hasAnnotations = currentPageStrokes.isNotEmpty() || currentPageSymbols.isNotEmpty(),
                     activePopover = activePopover,
                     onToolStateChange = { updated ->
                         if (updated.tool == InkTool.ERASER && activePopover == ActivePopover.SIZE) {
@@ -331,6 +356,7 @@ fun ScoreViewerScreen(
                         }
                         onToolStateChange(updated)
                     },
+                    onToggleAutoRecognize = onToggleAutoRecognize,
                     onToggleColorPicker = {
                         activePopover = if (activePopover == ActivePopover.COLOR) ActivePopover.NONE else ActivePopover.COLOR
                     },
@@ -347,7 +373,11 @@ fun ScoreViewerScreen(
         if (state.settingsOpen) {
             SettingsDialog(
                 readingMode = state.readingMode,
+                halfPageTurnEnabled = state.halfPageTurnEnabled,
+                enabledSymbolCategories = state.enabledSymbolCategories,
                 onReadingModeChange = onReadingModeChange,
+                onHalfPageTurnEnabledChange = onHalfPageTurnEnabledChange,
+                onToggleSymbolCategory = onToggleSymbolCategory,
                 onDismiss = onCloseSettings,
             )
         }
@@ -371,14 +401,21 @@ fun ScoreViewerScreen(
 @Composable
 fun SettingsDialog(
     readingMode: ReadingMode,
+    halfPageTurnEnabled: Boolean,
+    enabledSymbolCategories: Set<SymbolCategory>,
     onReadingModeChange: (ReadingMode) -> Unit,
+    onHalfPageTurnEnabledChange: (Boolean) -> Unit,
+    onToggleSymbolCategory: (SymbolCategory) -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Ajustes") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(
                     text = "Modo de lectura",
                     style = MaterialTheme.typography.titleSmall,
@@ -396,6 +433,83 @@ fun SettingsDialog(
                     selected = readingMode == ReadingMode.SINGLE_PAGE,
                     onClick = { onReadingModeChange(ReadingMode.SINGLE_PAGE) },
                 )
+                if (readingMode == ReadingMode.SINGLE_PAGE) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0x18FFFFFF),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onHalfPageTurnEnabledChange(!halfPageTurnEnabled) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Paso de media página",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = "Muestra primero la mitad superior de la página siguiente.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFA1A1AA),
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = halfPageTurnEnabled,
+                                onCheckedChange = onHalfPageTurnEnabledChange,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Símbolos de autorreconocimiento",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color(0xFFF59E0B),
+                )
+                Text(
+                    text = "Activa solo las categorías que quieras convertir automáticamente.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFA1A1AA),
+                )
+                SymbolCategory.entries.forEach { category ->
+                    val checked = category in enabledSymbolCategories
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (checked) Color(0x1FF59E0B) else Color(0x14FFFFFF),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleSymbolCategory(category) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { onToggleSymbolCategory(category) },
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = category.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = category.previewGlyphs,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFA1A1AA),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -437,6 +551,7 @@ private fun ReadingModeOption(
 @Composable
 private fun CollapsedToolPill(
     toolState: InkToolState,
+    autoRecognizeEnabled: Boolean,
     onClick: () -> Unit,
 ) {
     val activeIcon = when (toolState.tool) {
@@ -460,6 +575,14 @@ private fun CollapsedToolPill(
                 tint = Color(0xFFF59E0B),
                 modifier = Modifier.size(22.dp),
             )
+            if (autoRecognizeEnabled && toolState.tool == InkTool.PEN) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = "Auto-símbolos activo",
+                    tint = Color(0xFFF59E0B),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
             if (toolState.tool != InkTool.ERASER) {
                 Box(
                     modifier = Modifier
@@ -774,11 +897,13 @@ private fun DriveSyncStatusIndicator(
 @Composable
 private fun InkToolbar(
     toolState: InkToolState,
+    autoRecognizeEnabled: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
-    hasStrokes: Boolean,
+    hasAnnotations: Boolean,
     activePopover: ActivePopover,
     onToolStateChange: (InkToolState) -> Unit,
+    onToggleAutoRecognize: () -> Unit,
     onToggleColorPicker: () -> Unit,
     onToggleSizePicker: () -> Unit,
     onUndo: () -> Unit,
@@ -826,6 +951,12 @@ private fun InkToolbar(
                 contentDescription = "Goma",
                 selected = toolState.tool == InkTool.ERASER,
                 onClick = { onToolStateChange(toolState.withTool(InkTool.ERASER)) },
+            )
+            ToolToggleIcon(
+                icon = Icons.Default.AutoAwesome,
+                contentDescription = "Autorreconocimiento de símbolos",
+                selected = autoRecognizeEnabled,
+                onClick = onToggleAutoRecognize,
             )
 
             ToolbarDivider()
@@ -912,11 +1043,11 @@ private fun InkToolbar(
                     modifier = Modifier.size(24.dp),
                 )
             }
-            IconButton(onClick = onClearPage, enabled = hasStrokes, modifier = Modifier.size(42.dp)) {
+            IconButton(onClick = onClearPage, enabled = hasAnnotations, modifier = Modifier.size(42.dp)) {
                 Icon(
                     Icons.Default.DeleteSweep,
                     contentDescription = "Borrar página",
-                    tint = if (hasStrokes) Color(0xFFF87171) else Color(0xFF52525B),
+                    tint = if (hasAnnotations) Color(0xFFF87171) else Color(0xFF52525B),
                     modifier = Modifier.size(24.dp),
                 )
             }

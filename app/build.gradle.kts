@@ -40,6 +40,10 @@ android {
         compose = true
     }
 
+    androidResources {
+        noCompress += "tflite"
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -74,6 +78,7 @@ dependencies {
     implementation(libs.reorderable)
     implementation(libs.pdfbox.android)
     implementation(libs.androidx.work.runtime)
+    implementation(libs.litert)
 
     testImplementation(libs.junit)
 }
