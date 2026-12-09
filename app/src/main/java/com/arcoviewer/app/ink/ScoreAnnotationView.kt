@@ -248,7 +248,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     private val gestureDetector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
-            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
                 if (width <= 0) return false
                 if (readingMode == ReadingMode.CONTINUOUS) {
                     // In continuous mode, a tap anywhere only toggles the UI.
@@ -260,30 +260,6 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                     fraction < 0.25f -> onPreviousPage?.invoke()
                     fraction > 0.75f -> onNextPage?.invoke()
                     else -> onToggleToolbar?.invoke()
-                }
-                return true
-            }
-
-            override fun onDoubleTap(e: MotionEvent): Boolean {
-                scroller.forceFinished(true)
-                if (abs(zoomScale - 1f) > 0.05f || abs(panX) > 20f) {
-                    zoomScale = 1f
-                    panX = 0f
-                    if (readingMode == ReadingMode.SINGLE_PAGE) panY = 0f
-                    dryLayerView.invalidate()
-                } else {
-                    val oldZoom = zoomScale
-                    zoomScale = 2f
-                    val ratio = zoomScale / oldZoom
-                    panX = (width * 0.5f - e.x) * 0.8f
-                    if (readingMode == ReadingMode.SINGLE_PAGE) {
-                        panY = (height * 0.5f - e.y) * 0.8f
-                    } else {
-                        val docFocusY = docScrollY + e.y
-                        docScrollY = (docFocusY * ratio - e.y).coerceIn(0f, maxContinuousScroll())
-                    }
-                    onManualViewportAdjusted?.invoke()
-                    dryLayerView.invalidate()
                 }
                 return true
             }
