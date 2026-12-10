@@ -57,8 +57,15 @@ kotlin {
 
         getByName("desktopMain") {
             dependsOn(jvmCommonMain)
+            // Share Bravura.otf and music_symbols.tflite directly from Android assets (single source of truth).
+            resources.srcDir(rootProject.file("app/src/main/assets"))
             dependencies {
                 implementation(libs.sqlite.jdbc)
+                implementation(libs.pdfbox)
+                implementation(libs.jbig2.imageio)
+                implementation(libs.jai.imageio.jpeg2000)
+                implementation(libs.jna.platform)
+                implementation(libs.kotlinx.coroutines.swing)
             }
         }
 

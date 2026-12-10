@@ -20,6 +20,9 @@ playServicesAuth = "22.0.0"
 reorderable = "3.1.0"
 pdfboxAndroid = "2.0.27.0"
 pdfbox = "3.0.8"
+jbig2Imageio = "3.0.5"
+jaiImageioJpeg2000 = "1.4.0"
+jna = "5.19.1"
 work = "2.12.0"
 litert = "2.3.2"
 junit = "4.13.2"
@@ -67,6 +70,9 @@ play-services-auth = { group = "com.google.android.gms", name = "play-services-a
 reorderable = { group = "sh.calvin.reorderable", name = "reorderable", version.ref = "reorderable" }
 pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfboxAndroid" }
 pdfbox = { group = "org.apache.pdfbox", name = "pdfbox", version.ref = "pdfbox" }
+jbig2-imageio = { group = "org.apache.pdfbox", name = "jbig2-imageio", version.ref = "jbig2Imageio" }
+jai-imageio-jpeg2000 = { group = "com.github.jai-imageio", name = "jai-imageio-jpeg2000", version.ref = "jaiImageioJpeg2000" }
+jna-platform = { group = "net.java.dev.jna", name = "jna-platform", version.ref = "jna" }
 androidx-work-runtime = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
 litert = { group = "com.google.ai.edge.litert", name = "litert", version.ref = "litert" }
 

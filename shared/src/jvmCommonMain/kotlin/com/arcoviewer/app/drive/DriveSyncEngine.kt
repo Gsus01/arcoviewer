@@ -116,6 +116,16 @@ class DriveSyncEngine(
                 symbolsByPage = symbolsByPage,
             )
             val updated = api.uploadPdfContent(accessToken, fileId, uploadTmp)
+            // Also mirror portable v2 bundle to appDataFolder so Android & Desktop stay in sync
+            // on editable Drive PDFs without stripping another device's live strokes.
+            runCatching {
+                val bundle = strokeStore.exportDocumentBundle(documentId)
+                val fileName = appDataFileName(fileId)
+                val existingId = api.findAppDataFileId(accessToken, fileName)
+                api.uploadAppDataBytes(accessToken, fileName, existingId, bundle)
+            }.onFailure { err ->
+                ArcoLog.w("ArcoSync", "Non-fatal: failed mirroring editable bundle to appDataFolder for $fileId: ${err.message}")
+            }
             val editedMidFlight = currentEditVersion(fileId) != startVersion
             dao.updateAfterUpload(
                 fileId = fileId,
@@ -153,15 +163,38 @@ class DriveSyncEngine(
         return SyncItemResult.SyncedReadOnlyBackup
     }
 
-    suspend fun restoreReadOnlyBackupIfNeeded(accessToken: String, fileId: String): Boolean {
-        val documentId = "drive_$fileId"
-        if (strokeStore.hasAnyLocalStrokes(documentId)) return false
-        return runCatching {
-            val appDataId = api.findAppDataFileId(accessToken, appDataFileName(fileId)) ?: return@runCatching false
-            val bytes = api.downloadAppDataBytes(accessToken, appDataId)
-            strokeStore.importDocumentBundle(documentId, bytes)
-        }.getOrDefault(false)
+    /**
+     * Restores the user's portable v2 annotation bundle from Drive `appDataFolder` when this device
+     * has no local strokes yet (used for both read-only backups and cross-device editable PDF sync).
+     * Strips `arcoviewer_*` annotations from the cached base PDF after import so strokes are never double-rendered.
+     */
+    suspend fun restoreAnnotationBackupIfNeeded(accessToken: String, fileId: String): Boolean {
+        val lock = fileMutexes.computeIfAbsent(fileId) { Mutex() }
+        return lock.withLock {
+            val documentId = "drive_$fileId"
+            if (strokeStore.hasAnyLocalStrokes(documentId)) return@withLock false
+            try {
+                val appDataId = api.findAppDataFileId(accessToken, appDataFileName(fileId)) ?: return@withLock false
+                val bytes = api.downloadAppDataBytes(accessToken, appDataId)
+                val imported = strokeStore.importDocumentBundle(documentId, bytes)
+                if (imported) {
+                    val basePdf = localCacheFile(fileId)
+                    if (basePdf.exists() && basePdf.length() > 0L) {
+                        pdfExporter.stripArcoViewerAnnotations(basePdf, basePdf)
+                    }
+                }
+                imported
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Exception) {
+                ArcoLog.w("ArcoSync", "Could not restore annotation backup for $fileId: ${err.message}")
+                false
+            }
+        }
     }
+
+    suspend fun restoreReadOnlyBackupIfNeeded(accessToken: String, fileId: String): Boolean =
+        restoreAnnotationBackupIfNeeded(accessToken, fileId)
 
     companion object {
         private val fileMutexes = ConcurrentHashMap<String, Mutex>()

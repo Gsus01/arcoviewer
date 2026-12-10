@@ -1053,9 +1053,11 @@ class MainActivity : ComponentActivity() {
             )
             activeScreen = AppScreen.VIEWER
             if (!latestItem.canEdit) {
-                tryRestoreReadOnlyBackup(latestItem.fileId)
+                tryRestoreAnnotationBackup(latestItem.fileId, isEditable = false)
             } else if (latestItem.hasPendingSync) {
                 syncDriveFileNow(latestItem.fileId, interactiveAuth = false)
+            } else {
+                tryRestoreAnnotationBackup(latestItem.fileId, isEditable = true)
             }
         }.onFailure { err ->
             if (err is CancellationException) throw err
@@ -1074,11 +1076,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun tryRestoreReadOnlyBackup(fileId: String) {
+    private fun tryRestoreAnnotationBackup(fileId: String, isEditable: Boolean) {
         lifecycleScope.launch {
             val auth = driveAuth.authorize() as? DriveAuthOutcome.Authorized ?: return@launch
-            val restored = driveSyncEngine.restoreReadOnlyBackupIfNeeded(auth.accessToken, fileId)
+            val restored = driveSyncEngine.restoreAnnotationBackupIfNeeded(auth.accessToken, fileId)
             if (restored && uiState.driveFileId == fileId) {
+                if (isEditable) {
+                    reloadCurrentDrivePdfBase(fileId)
+                }
                 val allStrokes = strokeStore.loadAllPages("drive_$fileId")
                 val allSymbols = strokeStore.loadAllPageSymbols("drive_$fileId")
                 if (uiState.driveFileId == fileId && (allStrokes.isNotEmpty() || allSymbols.isNotEmpty())) {
@@ -1086,7 +1091,7 @@ class MainActivity : ComponentActivity() {
                         strokesByPage = uiState.strokesByPage + allStrokes,
                         symbolsByPage = uiState.symbolsByPage + allSymbols,
                         driveSyncStatus = DriveSyncStatus.SYNCED,
-                        driveSyncMessage = "Anotaciones privadas restauradas",
+                        driveSyncMessage = if (isEditable) "Anotaciones sincronizadas" else "Anotaciones privadas restauradas",
                     )
                 }
             }

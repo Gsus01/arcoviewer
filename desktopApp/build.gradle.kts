@@ -86,8 +86,10 @@ compose.desktop {
                 "java.desktop",
                 "java.naming",
                 "java.logging",
+                "jdk.charsets",
                 "jdk.httpserver",
                 "jdk.crypto.ec",
+                "jdk.unsupported",
             )
 
             windows {
