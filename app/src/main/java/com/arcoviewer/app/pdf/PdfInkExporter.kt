@@ -1,11 +1,11 @@
 package com.arcoviewer.app.pdf
 
+import android.content.Context
 import android.graphics.Color
-import androidx.ink.brush.StockBrushes
-import androidx.ink.strokes.Stroke
-import androidx.ink.strokes.StrokeInput
+import com.arcoviewer.app.ink.ArcoStroke
 import com.arcoviewer.app.music.MusicSymbolAnnotation
 import com.arcoviewer.app.music.MusicSymbolRenderer
+import com.arcoviewer.app.storage.AtomicFileIO
 import com.tom_roush.pdfbox.cos.COSArray
 import com.tom_roush.pdfbox.cos.COSDictionary
 import com.tom_roush.pdfbox.cos.COSFloat
@@ -42,9 +42,10 @@ object PdfInkExporter {
      * Returns true if any ArcoViewer annotations were found and stripped.
      */
     suspend fun stripArcoViewerAnnotations(sourcePdf: File, destPdf: File): Boolean = withContext(Dispatchers.IO) {
-        val tmp = File(destPdf.parentFile, "${destPdf.name}.strip.tmp")
+        val tmp = AtomicFileIO.createSiblingTempFile(destPdf)
         var strippedAny = false
         try {
+            var wroteTmp = false
             PDDocument.load(sourcePdf).use { doc ->
                 for (page in doc.pages) {
                     val annotations = page.annotations
@@ -60,11 +61,13 @@ object PdfInkExporter {
                 }
                 if (strippedAny || sourcePdf.absolutePath != destPdf.absolutePath) {
                     doc.save(tmp)
+                    wroteTmp = true
                 }
             }
-            if (tmp.exists()) {
-                if (destPdf.exists()) destPdf.delete()
-                tmp.renameTo(destPdf)
+            if (wroteTmp) {
+                AtomicFileIO.replaceTarget(tmp, destPdf)
+            } else {
+                tmp.delete()
             }
             strippedAny
         } catch (t: Throwable) {
@@ -81,11 +84,11 @@ object PdfInkExporter {
     suspend fun exportWithStrokes(
         basePdf: File,
         destPdf: File,
-        strokesByPage: Map<Int, List<Stroke>>,
+        strokesByPage: Map<Int, List<ArcoStroke>>,
         symbolsByPage: Map<Int, List<MusicSymbolAnnotation>> = emptyMap(),
         symbolRenderer: MusicSymbolRenderer? = null,
     ) = withContext(Dispatchers.IO) {
-        val tmp = File(destPdf.parentFile, "${destPdf.name}.export.tmp")
+        val tmp = AtomicFileIO.createSiblingTempFile(destPdf)
         try {
             PDDocument.load(basePdf).use { doc ->
                 val pageCount = doc.numberOfPages
@@ -114,8 +117,7 @@ object PdfInkExporter {
                 }
                 doc.save(tmp)
             }
-            if (destPdf.exists()) destPdf.delete()
-            tmp.renameTo(destPdf)
+            AtomicFileIO.replaceTarget(tmp, destPdf)
         } catch (t: Throwable) {
             if (tmp.exists()) tmp.delete()
             throw t
@@ -241,24 +243,23 @@ object PdfInkExporter {
     private fun buildInkAnnotation(
         doc: PDDocument,
         page: PDPage,
-        stroke: Stroke,
+        stroke: ArcoStroke,
         pageIndex: Int,
         strokeIndex: Int,
     ): PDAnnotationMarkup? {
-        val count = stroke.inputs.size
+        val count = stroke.points.size
         if (count <= 0) return null
 
         val box = page.cropBox ?: page.mediaBox ?: return null
         val rotation = page.rotation
         val rawPoints = ArrayList<PdfPoint>(count)
-        val scratch = StrokeInput()
 
         var lastPt: PdfPoint? = null
         for (i in 0 until count) {
-            stroke.inputs.populate(i, scratch)
+            val sPt = stroke.points[i]
             val pt = PdfCoordinateConverter.canonicalToPdfPoint(
-                canonicalX = scratch.x,
-                canonicalY = scratch.y,
+                canonicalX = sPt.x,
+                canonicalY = sPt.y,
                 boxLowerLeftX = box.lowerLeftX,
                 boxLowerLeftY = box.lowerLeftY,
                 boxWidth = box.width,
@@ -273,14 +274,14 @@ object PdfInkExporter {
         }
         if (rawPoints.isEmpty()) return null
 
-        val isHighlighter = stroke.brush.family == StockBrushes.highlighter()
+        val isHighlighter = stroke.isHighlighter
         val lineWidth = PdfCoordinateConverter.canonicalSizeToPdfPoints(
-            canonicalSize = stroke.brush.size,
+            canonicalSize = stroke.size,
             boxWidth = box.width,
             boxHeight = box.height,
             rotationDegrees = rotation,
         )
-        val argb = stroke.brush.colorIntArgb
+        val argb = stroke.colorArgb
         val r = Color.red(argb) / 255f
         val g = Color.green(argb) / 255f
         val b = Color.blue(argb) / 255f
@@ -405,4 +406,27 @@ object PdfInkExporter {
     }
 
     private fun fmt(v: Float): String = String.format(Locale.US, "%.2f", v)
+}
+
+class AndroidPdfAnnotationBackend(context: Context) : PdfAnnotationBackend {
+    private val appContext = context.applicationContext
+    private val symbolRenderer by lazy { MusicSymbolRenderer(appContext) }
+
+    override suspend fun stripArcoViewerAnnotations(sourcePdf: File, destPdf: File): Boolean =
+        PdfInkExporter.stripArcoViewerAnnotations(sourcePdf, destPdf)
+
+    override suspend fun exportWithStrokes(
+        basePdf: File,
+        destPdf: File,
+        strokesByPage: Map<Int, List<ArcoStroke>>,
+        symbolsByPage: Map<Int, List<MusicSymbolAnnotation>>,
+    ) {
+        PdfInkExporter.exportWithStrokes(
+            basePdf = basePdf,
+            destPdf = destPdf,
+            strokesByPage = strokesByPage,
+            symbolsByPage = symbolsByPage,
+            symbolRenderer = if (symbolsByPage.isNotEmpty()) symbolRenderer else null,
+        )
+    }
 }

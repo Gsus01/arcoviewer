@@ -22,13 +22,14 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.ink.strokes.Stroke
 import androidx.lifecycle.lifecycleScope
-import com.arcoviewer.app.data.ArcoDatabase
+import com.arcoviewer.app.data.AndroidArcoDatabase
 import com.arcoviewer.app.data.DriveDao
 import com.arcoviewer.app.data.DriveItemEntity
 import com.arcoviewer.app.data.FavoriteFolderEntity
 import com.arcoviewer.app.data.FolderScoreOrderEntity
 import com.arcoviewer.app.data.LocalFolderEntity
 import com.arcoviewer.app.data.PinnedFolderEntity
+import com.arcoviewer.app.drive.DriveApiClient
 import com.arcoviewer.app.drive.DriveApiException
 import com.arcoviewer.app.drive.DriveAuthManager
 import com.arcoviewer.app.drive.DriveAuthOutcome
@@ -46,6 +47,7 @@ import com.arcoviewer.app.music.MusicSymbolRecognizer
 import com.arcoviewer.app.music.StrokeGroupBounds
 import com.arcoviewer.app.music.StrokeRasterizer
 import com.arcoviewer.app.music.SymbolCategory
+import com.arcoviewer.app.pdf.AndroidPdfAnnotationBackend
 import com.arcoviewer.app.pdf.PdfDocumentController
 import com.arcoviewer.app.pdf.ReadingMode
 import com.arcoviewer.app.storage.LocalBrowserItem
@@ -200,9 +202,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         strokeStore = StrokeStore(this)
         driveAuth = DriveAuthManager(this)
-        driveDao = ArcoDatabase.getInstance(this).driveDao()
-        driveRepository = DriveRepository(this, driveDao, strokeStore = strokeStore)
-        driveSyncEngine = DriveSyncEngine(this, driveDao, strokeStore)
+        driveDao = AndroidArcoDatabase.getInstance(this).driveDao()
+        val pdfBackend = AndroidPdfAnnotationBackend(this)
+        val driveApi = DriveApiClient()
+        driveRepository = DriveRepository(filesDir, driveDao, strokeStore.core, pdfBackend, driveApi)
+        driveSyncEngine = DriveSyncEngine(filesDir, cacheDir, driveDao, strokeStore.core, pdfBackend, driveApi)
         symbolRecognizer = MusicSymbolRecognizer(this)
 
         val prefs = getPreferences(MODE_PRIVATE)

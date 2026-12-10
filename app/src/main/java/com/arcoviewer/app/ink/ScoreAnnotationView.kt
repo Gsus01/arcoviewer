@@ -33,6 +33,8 @@ import com.arcoviewer.app.pdf.PageDimensions
 import com.arcoviewer.app.pdf.PageTransform
 import com.arcoviewer.app.pdf.ReadingMode
 import com.arcoviewer.app.pdf.RenderedPage
+import com.arcoviewer.app.pdf.toPageToViewMatrix
+import com.arcoviewer.app.pdf.toViewToPageMatrix
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
