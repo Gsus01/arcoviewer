@@ -76,7 +76,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "ArcoViewer"
-            packageVersion = "0.5.0"
+            packageVersion = "0.5.1"
             description = "ArcoViewer - Visor y anotador de partituras PDF"
             vendor = "ArcoViewer"
 
