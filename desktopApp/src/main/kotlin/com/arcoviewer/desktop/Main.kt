@@ -8,6 +8,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -30,6 +32,7 @@ import com.arcoviewer.app.ui.LibraryScreen
 import com.arcoviewer.app.ui.ScoreViewerScreen
 import com.arcoviewer.app.ui.SettingsDialog
 import java.io.File
+import javax.imageio.ImageIO
 
 private val ArcoDarkColorScheme = darkColorScheme(
     primary = Color(0xFFF59E0B),
@@ -72,6 +75,14 @@ fun main(args: Array<String>) {
             "ArcoViewer"
         }
 
+        val windowIcon = remember {
+            runCatching {
+                val cl = Thread.currentThread().contextClassLoader ?: DesktopAppController::class.java.classLoader
+                cl?.getResourceAsStream("icon.png")
+                    ?.use { ImageIO.read(it)?.toComposeImageBitmap()?.let(::BitmapPainter) }
+            }.getOrNull()
+        }
+
         Window(
             onCloseRequest = {
                 controller.close()
@@ -79,6 +90,7 @@ fun main(args: Array<String>) {
             },
             state = windowState,
             title = windowTitle,
+            icon = windowIcon,
             onPreviewKeyEvent = { event ->
                 if (event.type != KeyEventType.KeyDown) return@Window false
 

@@ -55,8 +55,8 @@ val requestedCanonicalArch: String? = when (desktopArch) {
 if (requestedCanonicalArch != null && hostOsName.contains("win") && requestedCanonicalArch != hostNormalizedArch) {
     tasks.matching {
         it.name == "run" ||
-            it.name == "createDistributable" ||
-            it.name == "createReleaseDistributable" ||
+            it.name.startsWith("createDistributable") ||
+            it.name.startsWith("createReleaseDistributable") ||
             it.name.startsWith("package")
     }.configureEach {
         doFirst {
@@ -94,8 +94,15 @@ compose.desktop {
             windows {
                 menu = true
                 shortcut = true
+                perUserInstall = true
+                dirChooser = true
                 menuGroup = "ArcoViewer"
                 upgradeUuid = "9f7d4e21-5b3c-4d8a-9c61-2e8a4f7b1d30"
+                iconFile.set(project.file("src/main/resources/icon.ico"))
+            }
+
+            linux {
+                iconFile.set(project.file("src/main/resources/icon.png"))
             }
         }
     }

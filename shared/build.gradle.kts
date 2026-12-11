@@ -17,7 +17,11 @@ kotlin {
 
     android {
         namespace = "com.arcoviewer.shared"
-        compileSdk = 36
+        compileSdk {
+            version = release(37) {
+                minorApiLevel = 2
+            }
+        }
         minSdk = 29
 
         withHostTest {}

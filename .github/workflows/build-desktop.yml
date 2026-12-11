@@ -1,0 +1,93 @@
+name: Build & Verify (Android + Desktop Windows x64 & ARM64)
+
+on:
+  push:
+    branches: [master, main, "feat/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-shared-and-android:
+    name: Shared Tests & Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run shared unit tests and assemble Android debug/release
+        run: >
+          ./gradlew
+          :shared:desktopTest
+          :shared:testAndroidHostTest
+          :app:compileDebugAndroidTestKotlin
+          :app:assembleDebug
+          :app:assembleRelease
+          --no-daemon
+
+  build-windows:
+    name: Windows Desktop (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Microsoft OpenJDK 17 (${{ matrix.arch }})
+        uses: actions/setup-java@v4
+        with:
+          distribution: microsoft
+          java-version: "17"
+
+      - name: Verify JDK architecture matches target
+        shell: pwsh
+        run: |
+          java -XshowSettings:properties -version 2>&1 | Select-String "os.arch"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Test and build Windows ${{ matrix.arch }} portable app & MSI installer
+        shell: pwsh
+        run: |
+          .\gradlew.bat :shared:desktopTest :desktopApp:createDistributable :desktopApp:packageMsi "-PdesktopArch=${{ matrix.arch }}" --no-daemon
+
+      - name: Prepare architecture-tagged portable ZIP & MSI artifacts
+        shell: pwsh
+        run: |
+          $appDir = "desktopApp/build/compose/binaries/main/app/ArcoViewer"
+          $zipPath = "desktopApp/build/ArcoViewer-windows-${{ matrix.arch }}-portable.zip"
+          Compress-Archive -Path "$appDir/*" -DestinationPath $zipPath -Force
+          $msi = Get-ChildItem "desktopApp/build/compose/binaries/main/msi/*.msi" | Select-Object -First 1
+          if ($msi) {
+            Copy-Item $msi.FullName "desktopApp/build/$($msi.BaseName)-windows-${{ matrix.arch }}.msi" -Force
+          }
+
+      - name: Upload Windows ${{ matrix.arch }} portable ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArcoViewer-windows-${{ matrix.arch }}-portable
+          path: desktopApp/build/ArcoViewer-windows-${{ matrix.arch }}-portable.zip
+
+      - name: Upload Windows ${{ matrix.arch }} MSI installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArcoViewer-windows-${{ matrix.arch }}-msi
+          path: desktopApp/build/*-windows-${{ matrix.arch }}.msi

@@ -73,13 +73,16 @@ private data class AppDataFileListResponse(
 /**
  * Lightweight Google Drive REST API v3 client using OkHttp + kotlinx.serialization.
  */
-class DriveApiClient(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
-        .build(),
+class DriveApiClient internal constructor(
+    private val httpClient: OkHttpClient,
 ) {
+    constructor() : this(
+        OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(120, TimeUnit.SECONDS)
+            .build(),
+    )
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun getFileMetadata(
