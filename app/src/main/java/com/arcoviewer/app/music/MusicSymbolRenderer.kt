@@ -13,24 +13,12 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
-data class SymbolVectorContour(
-    val points: List<Point2D>,
-    val closed: Boolean,
-)
-
-data class SymbolVectorGeometry(
-    val contours: List<SymbolVectorContour>,
-    val isFilled: Boolean,
-    val strokeWidth: Float,
-    val bounds: RectF,
-)
-
 /**
  * Renders recognized musical symbols in canonical page coordinates (width = 1000f) using
  * Steinberg's Bravura (SMuFL) font for glyphs and crisp engraved vector paths for slurs/hairpins.
  * The same vector geometry drives both on-screen Canvas rendering and PDF /AP vector export.
  */
-class MusicSymbolRenderer(context: Context) {
+class MusicSymbolRenderer(context: Context) : SymbolVectorProvider {
 
     private val bravuraTypeface: Typeface = Typeface.createFromAsset(context.assets, "fonts/Bravura.otf")
 
@@ -106,6 +94,9 @@ class MusicSymbolRenderer(context: Context) {
         return segMaxX >= left && segMinX <= right && segMaxY >= top && segMinY <= bottom
     }
 
+    override fun buildVectorGeometry(symbol: MusicSymbolAnnotation): SymbolVectorGeometry =
+        extractGeometryForPdf(symbol)
+
     /**
      * Flattens the symbol's vector path into clean polyline contours for PDF /AP appearance streams.
      */
@@ -139,7 +130,7 @@ class MusicSymbolRenderer(context: Context) {
             contours = contours,
             isFilled = isFilled,
             strokeWidth = symbol.strokeWidth.coerceIn(2.0f, 6.5f),
-            bounds = bounds,
+            bounds = RectBounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
         )
     }
 

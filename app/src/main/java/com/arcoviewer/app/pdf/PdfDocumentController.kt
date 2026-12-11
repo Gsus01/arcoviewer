@@ -44,7 +44,7 @@ class PdfDocumentController private constructor(
 
     private val nativeLock = Any()
     private val closed = AtomicBoolean(false)
-    private val cache = LruCache<Int, RenderedPage>(6)
+    private val cache = LruCache<Int, RenderedPage>(24)
     private val cropCache = mutableMapOf<Int, CropRect>()
 
     fun getCachedPage(pageIndex: Int): RenderedPage? = synchronized(nativeLock) {

@@ -9,7 +9,8 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.arcoviewer.app.data.ArcoDatabase
+import com.arcoviewer.app.data.AndroidArcoDatabase
+import com.arcoviewer.app.pdf.AndroidPdfAnnotationBackend
 import com.arcoviewer.app.storage.StrokeStore
 import java.util.concurrent.TimeUnit
 
@@ -23,7 +24,7 @@ class DriveSyncWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val dao = ArcoDatabase.getInstance(applicationContext).driveDao()
+        val dao = AndroidArcoDatabase.getInstance(applicationContext).driveDao()
         val pending = dao.getPendingSyncItems()
         if (pending.isEmpty()) return Result.success()
 
@@ -40,10 +41,13 @@ class DriveSyncWorker(
             }
         }
 
+        val strokeStore = StrokeStore(applicationContext)
         val engine = DriveSyncEngine(
-            context = applicationContext,
+            filesDir = applicationContext.filesDir,
+            cacheRootDir = applicationContext.cacheDir,
             dao = dao,
-            strokeStore = StrokeStore(applicationContext),
+            strokeStore = strokeStore.core,
+            pdfExporter = AndroidPdfAnnotationBackend(applicationContext),
         )
 
         var shouldRetry = false

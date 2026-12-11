@@ -10,18 +10,6 @@ import androidx.ink.strokes.StrokeInput
 import kotlin.math.max
 import kotlin.math.min
 
-data class StrokeGroupBounds(
-    val minX: Float,
-    val minY: Float,
-    val maxX: Float,
-    val maxY: Float,
-) {
-    val width: Float get() = max(maxX - minX, 1f)
-    val height: Float get() = max(maxY - minY, 1f)
-    val centerX: Float get() = 0.5f * (minX + maxX)
-    val centerY: Float get() = 0.5f * (minY + maxY)
-}
-
 /**
  * Rasterizes one or more Jetpack Ink strokes into the exact 64x64 grayscale float32 format
  * expected by `music_symbols.tflite` (mirrors `ml/train_music_symbols.py`).
@@ -43,23 +31,8 @@ object StrokeRasterizer {
         return pts
     }
 
-    fun computeBounds(strokePolylines: List<List<Point2D>>): StrokeGroupBounds? {
-        var minX = Float.MAX_VALUE
-        var minY = Float.MAX_VALUE
-        var maxX = -Float.MAX_VALUE
-        var maxY = -Float.MAX_VALUE
-        var any = false
-        for (poly in strokePolylines) {
-            for (pt in poly) {
-                any = true
-                if (pt.x < minX) minX = pt.x
-                if (pt.x > maxX) maxX = pt.x
-                if (pt.y < minY) minY = pt.y
-                if (pt.y > maxY) maxY = pt.y
-            }
-        }
-        return if (any) StrokeGroupBounds(minX, minY, maxX, maxY) else null
-    }
+    fun computeBounds(strokePolylines: List<List<Point2D>>): StrokeGroupBounds? =
+        StrokeGrouping.computeBounds(strokePolylines)
 
     fun rasterizeToFloatArray(
         strokePolylines: List<List<Point2D>>,
@@ -125,18 +98,5 @@ object StrokeRasterizer {
     fun isSpatiallyClose(
         groupBounds: StrokeGroupBounds,
         newStrokeBounds: StrokeGroupBounds,
-    ): Boolean {
-        val refSize = max(max(groupBounds.width, groupBounds.height), max(newStrokeBounds.width, newStrokeBounds.height))
-            .coerceIn(22f, 110f)
-        val padX = refSize * 0.85f
-        val padY = refSize * 0.65f
-        val expandedMinX = groupBounds.minX - padX
-        val expandedMaxX = groupBounds.maxX + padX
-        val expandedMinY = groupBounds.minY - padY
-        val expandedMaxY = groupBounds.maxY + padY
-        return newStrokeBounds.maxX >= expandedMinX &&
-            newStrokeBounds.minX <= expandedMaxX &&
-            newStrokeBounds.maxY >= expandedMinY &&
-            newStrokeBounds.minY <= expandedMaxY
-    }
+    ): Boolean = StrokeGrouping.isSpatiallyClose(groupBounds, newStrokeBounds)
 }

@@ -17,6 +17,7 @@ import androidx.ink.strokes.Stroke
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.arcoviewer.app.ink.InkToolState
+import com.arcoviewer.app.ink.toBrush
 import com.arcoviewer.app.pdf.PdfInkExporter
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage

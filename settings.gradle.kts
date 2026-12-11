@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "ArcoViewer"
-include(":app")
+include(":shared", ":app", ":desktopApp")
