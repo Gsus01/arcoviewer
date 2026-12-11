@@ -336,11 +336,13 @@ class MainActivity : ComponentActivity() {
                             },
                             onRemoveFavoriteFolder = { fav -> removeFavoriteFolder(fav) },
                             onOpenDriveFolder = { folder -> openPinnedDriveFolder(folder) },
+                            onTogglePinnedDriveFolderFavorite = { folder -> togglePinnedDriveFolderFavorite(folder) },
                             onSyncDriveFolder = { folder ->
                                 syncFolderTree(folder.folderId, folder.folderId, folder.resourceKey)
                             },
                             onRemoveDriveFolder = { folder -> unpinDriveFolder(folder) },
                             onOpenLocalFolder = { folder -> openLocalFolder(folder) },
+                            onToggleRootLocalFolderFavorite = { folder -> toggleRootLocalFolderFavorite(folder) },
                             onRemoveLocalFolder = { folder -> removeLocalFolder(folder) },
                             onNavigateBreadcrumb = { index -> navigateBreadcrumb(index) },
                             onNavigateUpFolder = { navigateUpFolder() },
@@ -588,7 +590,7 @@ class MainActivity : ComponentActivity() {
 
     private fun toggleDriveFolderFavorite(item: DriveItemEntity) {
         if (!item.isFolder) return
-        val key = "drive_${item.fileId}"
+        val key = FavoriteFolderEntity.driveKey(item.fileId)
         val parentName = libraryState.folderStack.firstOrNull()?.name.orEmpty()
         lifecycleScope.launch {
             if (libraryState.favoriteKeys.contains(key)) {
@@ -611,10 +613,34 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun togglePinnedDriveFolderFavorite(folder: PinnedFolderEntity) {
+        val key = FavoriteFolderEntity.driveKey(folder.folderId)
+        lifecycleScope.launch {
+            if (libraryState.favoriteKeys.contains(key)) {
+                driveDao.deleteFavoriteFolder(key)
+                showLibraryInfo("Quitada de favoritas")
+            } else {
+                driveDao.upsertFavoriteFolder(
+                    FavoriteFolderEntity(
+                        key = key,
+                        isDrive = true,
+                        folderId = folder.folderId,
+                        rootId = folder.folderId,
+                        name = folder.name,
+                        parentName = "",
+                        resourceKey = folder.resourceKey,
+                        addedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+                showLibraryInfo("Añadida a favoritas")
+            }
+        }
+    }
+
     private fun toggleLocalFolderFavorite(item: LocalBrowserItem) {
         val current = libraryState.currentFolder as? FolderCrumb.Local ?: return
         if (!item.isFolder) return
-        val key = "local_${current.treeUri}|${item.documentId}"
+        val key = FavoriteFolderEntity.localKey(current.treeUri, item.documentId)
         val parentName = libraryState.folderStack.firstOrNull()?.name.orEmpty()
         lifecycleScope.launch {
             if (libraryState.favoriteKeys.contains(key)) {
@@ -629,6 +655,34 @@ class MainActivity : ComponentActivity() {
                         rootId = current.treeUri,
                         name = item.name,
                         parentName = parentName,
+                        addedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+                showLibraryInfo("Añadida a favoritas")
+            }
+        }
+    }
+
+    private fun toggleRootLocalFolderFavorite(folder: LocalFolderEntity) {
+        val key = FavoriteFolderEntity.localRootKey(folder.treeUri)
+        lifecycleScope.launch {
+            if (libraryState.favoriteKeys.contains(key)) {
+                driveDao.deleteFavoriteFolder(key)
+                showLibraryInfo("Quitada de favoritas")
+            } else {
+                val rootDocId = runCatching { LocalFolderBrowser.rootDocumentId(Uri.parse(folder.treeUri)) }
+                    .onFailure {
+                        setLibraryError("No se puede acceder a la carpeta local (permiso revocado o URI inválida).")
+                    }
+                    .getOrNull() ?: return@launch
+                driveDao.upsertFavoriteFolder(
+                    FavoriteFolderEntity(
+                        key = key,
+                        isDrive = false,
+                        folderId = rootDocId,
+                        rootId = folder.treeUri,
+                        name = folder.name,
+                        parentName = "",
                         addedAtMs = System.currentTimeMillis(),
                     ),
                 )

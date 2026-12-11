@@ -1,5 +1,7 @@
 package com.arcoviewer.app
 
+import com.arcoviewer.app.data.FavoriteFolderEntity
+import com.arcoviewer.app.data.PinnedFolderEntity
 import com.arcoviewer.app.ink.ArcoStroke
 import com.arcoviewer.app.ink.ArcoStrokePoint
 import com.arcoviewer.app.ink.InkTool
@@ -322,6 +324,84 @@ class DesktopAppControllerTest {
                 assertEquals(PagesPerView.TWO, restarted.viewerState.pagesPerView)
             } finally {
                 restarted.close()
+            }
+        } finally {
+            dataDir.deleteRecursively()
+            cacheDir.deleteRecursively()
+            scoresDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rootLocalAndDriveFoldersCanBeFavoritedOpenedAndCleanedUpOnRemoval() = runBlocking {
+        val dataDir = Files.createTempDirectory("arco_root_fav_data").toFile()
+        val cacheDir = Files.createTempDirectory("arco_root_fav_cache").toFile()
+        val scoresDir = Files.createTempDirectory("arco_root_fav_scores").toFile()
+        try {
+            createBlankPdf(File(scoresDir, "Concierto.pdf"), pages = 1)
+
+            val ctrl = DesktopAppController(dataDir, cacheDir, uiDispatcher = Dispatchers.Default)
+            try {
+                // 1. Root local folder: favorite -> open via favorite -> toggle off -> re-favorite -> remove cleans up
+                ctrl.addLocalFolder(scoresDir)
+                waitUntil { ctrl.libraryState.localFolders.size == 1 }
+                val localRoot = ctrl.libraryState.localFolders.single()
+
+                ctrl.toggleRootLocalFolderFavorite(localRoot)
+                val expectedLocalKey = FavoriteFolderEntity.localRootKey(localRoot.treeUri)
+                waitUntil { expectedLocalKey in ctrl.libraryState.favoriteKeys }
+                val localFav = ctrl.libraryState.favoriteFolders.single { it.key == expectedLocalKey }
+                assertFalse(localFav.isDrive)
+                assertEquals(localRoot.treeUri, localFav.rootId)
+                assertEquals(localRoot.treeUri, localFav.folderId)
+                assertEquals("", localFav.parentName)
+
+                ctrl.navigateBreadcrumb(-1)
+                waitUntil { ctrl.libraryState.isAtRoot }
+                ctrl.openFavoriteFolder(localFav)
+                waitUntil { ctrl.libraryState.currentLocalItems.map { it.name } == listOf("Concierto.pdf") }
+
+                ctrl.toggleRootLocalFolderFavorite(localRoot)
+                waitUntil { expectedLocalKey !in ctrl.libraryState.favoriteKeys }
+
+                ctrl.toggleRootLocalFolderFavorite(localRoot)
+                waitUntil { expectedLocalKey in ctrl.libraryState.favoriteKeys }
+                ctrl.removeLocalFolder(localRoot)
+                waitUntil { ctrl.libraryState.localFolders.isEmpty() && expectedLocalKey !in ctrl.libraryState.favoriteKeys }
+
+                // 2. Root Drive folder: favorite preserves resourceKey, toggles off, and unpin cleans it up
+                val pinnedDrive = PinnedFolderEntity(
+                    folderId = "drive_root_1",
+                    name = "Orquesta",
+                    resourceKey = "rk-123",
+                    addedAtMs = 1_000L,
+                )
+                ctrl.togglePinnedDriveFolderFavorite(pinnedDrive)
+                val expectedDriveKey = FavoriteFolderEntity.driveKey(pinnedDrive.folderId)
+                waitUntil { expectedDriveKey in ctrl.libraryState.favoriteKeys }
+                val driveFav = ctrl.libraryState.favoriteFolders.single { it.key == expectedDriveKey }
+                assertTrue(driveFav.isDrive)
+                assertEquals(pinnedDrive.folderId, driveFav.folderId)
+                assertEquals(pinnedDrive.folderId, driveFav.rootId)
+                assertEquals("", driveFav.parentName)
+                assertEquals("rk-123", driveFav.resourceKey)
+
+                ctrl.togglePinnedDriveFolderFavorite(pinnedDrive)
+                waitUntil { expectedDriveKey !in ctrl.libraryState.favoriteKeys }
+
+                ctrl.togglePinnedDriveFolderFavorite(pinnedDrive)
+                waitUntil { expectedDriveKey in ctrl.libraryState.favoriteKeys }
+                ctrl.unpinDriveFolder(pinnedDrive)
+                waitUntil { expectedDriveKey !in ctrl.libraryState.favoriteKeys }
+
+                // 3. Android SAF root key never collides with subfolder documentId key
+                val safTree = "content://com.android.externalstorage.documents/tree/primary%3AScores"
+                assertFalse(
+                    FavoriteFolderEntity.localRootKey(safTree) ==
+                        FavoriteFolderEntity.localKey(safTree, "primary:Scores/Sub"),
+                )
+            } finally {
+                ctrl.close()
             }
         } finally {
             dataDir.deleteRecursively()

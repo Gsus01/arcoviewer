@@ -33,7 +33,14 @@ data class FavoriteFolderEntity(
     val parentName: String,
     val resourceKey: String? = null,
     val addedAtMs: Long,
-)
+) {
+    companion object {
+        fun driveKey(folderId: String): String = "drive_$folderId"
+        fun localKey(treeUri: String, documentId: String): String = "local_${treeUri}|$documentId"
+        // Uses treeUri as documentId so shared UI can match root local folders without platform SAF APIs.
+        fun localRootKey(treeUri: String): String = localKey(treeUri, treeUri)
+    }
+}
 
 @Entity(tableName = "folder_score_order")
 data class FolderScoreOrderEntity(

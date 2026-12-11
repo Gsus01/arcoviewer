@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -140,9 +141,11 @@ fun LibraryScreen(
     onSyncFavoriteFolder: (FavoriteFolderEntity) -> Unit,
     onRemoveFavoriteFolder: (FavoriteFolderEntity) -> Unit,
     onOpenDriveFolder: (PinnedFolderEntity) -> Unit,
+    onTogglePinnedDriveFolderFavorite: (PinnedFolderEntity) -> Unit,
     onSyncDriveFolder: (PinnedFolderEntity) -> Unit,
     onRemoveDriveFolder: (PinnedFolderEntity) -> Unit,
     onOpenLocalFolder: (LocalFolderEntity) -> Unit,
+    onToggleRootLocalFolderFavorite: (LocalFolderEntity) -> Unit,
     onRemoveLocalFolder: (LocalFolderEntity) -> Unit,
     onNavigateBreadcrumb: (Int) -> Unit,
     onNavigateUpFolder: () -> Unit,
@@ -222,6 +225,7 @@ fun LibraryScreen(
         when (val folder = state.currentFolder) {
             null -> LibraryHomeContent(
                 favorites = state.favoriteFolders,
+                favoriteKeys = state.favoriteKeys,
                 driveFolders = state.pinnedDriveFolders,
                 localFolders = state.localFolders,
                 isDriveConnected = state.isDriveConnected,
@@ -234,9 +238,11 @@ fun LibraryScreen(
                 onSyncFavoriteFolder = onSyncFavoriteFolder,
                 onRemoveFavoriteFolder = onRemoveFavoriteFolder,
                 onOpenDriveFolder = onOpenDriveFolder,
+                onToggleDriveFolderFavorite = onTogglePinnedDriveFolderFavorite,
                 onSyncDriveFolder = onSyncDriveFolder,
                 onRemoveDriveFolder = { pendingDeleteDriveFolder = it },
                 onOpenLocalFolder = onOpenLocalFolder,
+                onToggleLocalFolderFavorite = onToggleRootLocalFolderFavorite,
                 onRemoveLocalFolder = { pendingDeleteLocalFolder = it },
             )
 
@@ -568,6 +574,7 @@ private fun FolderActionStrip(
 @Composable
 private fun LibraryHomeContent(
     favorites: List<FavoriteFolderEntity>,
+    favoriteKeys: Set<String>,
     driveFolders: List<PinnedFolderEntity>,
     localFolders: List<LocalFolderEntity>,
     isDriveConnected: Boolean,
@@ -580,9 +587,11 @@ private fun LibraryHomeContent(
     onSyncFavoriteFolder: (FavoriteFolderEntity) -> Unit,
     onRemoveFavoriteFolder: (FavoriteFolderEntity) -> Unit,
     onOpenDriveFolder: (PinnedFolderEntity) -> Unit,
+    onToggleDriveFolderFavorite: (PinnedFolderEntity) -> Unit,
     onSyncDriveFolder: (PinnedFolderEntity) -> Unit,
     onRemoveDriveFolder: (PinnedFolderEntity) -> Unit,
     onOpenLocalFolder: (LocalFolderEntity) -> Unit,
+    onToggleLocalFolderFavorite: (LocalFolderEntity) -> Unit,
     onRemoveLocalFolder: (LocalFolderEntity) -> Unit,
 ) {
     val hasContent = favorites.isNotEmpty() || driveFolders.isNotEmpty() || localFolders.isNotEmpty()
@@ -740,57 +749,117 @@ private fun LibraryHomeContent(
                 SectionHeader("Google Drive")
             }
             items(driveFolders, key = { "drive_${it.folderId}" }) { folder ->
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFF1F1F24),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenDriveFolder(folder) },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                val isFav = favoriteKeys.contains(FavoriteFolderEntity.driveKey(folder.folderId))
+                var menuExpanded by remember(folder.folderId) { mutableStateOf(false) }
+                val actionSize = if (isCompact) 38.dp else 44.dp
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFF1F1F24),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = { onOpenDriveFolder(folder) },
+                                onLongClick = { menuExpanded = true },
+                            ),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Cloud,
-                            contentDescription = null,
-                            tint = Color(0xFFF59E0B),
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = folder.name,
-                                color = Color(0xFFF4F4F5),
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = if (isCompact) 12.dp else 16.dp,
+                                vertical = 14.dp,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Cloud,
+                                contentDescription = null,
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(28.dp),
                             )
-                            val syncText = if (folder.lastSyncedAtMs > 0L) {
-                                "Sincronizada · ${formatTimestamp(folder.lastSyncedAtMs)}"
-                            } else {
-                                "Sin sincronizar"
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = folder.name,
+                                    color = Color(0xFFF4F4F5),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val syncText = if (folder.lastSyncedAtMs > 0L) {
+                                    "Sincronizada · ${formatTimestamp(folder.lastSyncedAtMs)}"
+                                } else {
+                                    "Sin sincronizar"
+                                }
+                                Text(
+                                    text = syncText,
+                                    color = Color(0xFFA1A1AA),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
                             }
-                            Text(
-                                text = syncText,
-                                color = Color(0xFFA1A1AA),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                            IconButton(
+                                onClick = { onToggleDriveFolderFavorite(folder) },
+                                modifier = Modifier.size(actionSize),
+                            ) {
+                                Icon(
+                                    imageVector = if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
+                                    contentDescription = if (isFav) "Quitar de favoritas" else "Añadir a favoritas",
+                                    tint = if (isFav) Color(0xFFF59E0B) else Color(0xFFA1A1AA),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onSyncDriveFolder(folder) },
+                                enabled = !isSyncing,
+                                modifier = Modifier.size(actionSize),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CloudDownload,
+                                    contentDescription = "Sincronizar offline",
+                                    tint = if (!isSyncing) Color(0xFFF59E0B) else Color(0xFF52525B),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onRemoveDriveFolder(folder) },
+                                enabled = !isSyncing,
+                                modifier = Modifier.size(actionSize),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "Quitar carpeta",
+                                    tint = Color(0xFFA1A1AA),
+                                )
+                            }
                         }
-                        IconButton(onClick = { onSyncDriveFolder(folder) }, enabled = !isSyncing) {
-                            Icon(
-                                imageVector = Icons.Default.CloudDownload,
-                                contentDescription = "Sincronizar offline",
-                                tint = if (!isSyncing) Color(0xFFF59E0B) else Color(0xFF52525B),
-                            )
-                        }
-                        IconButton(onClick = { onRemoveDriveFolder(folder) }, enabled = !isSyncing) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = "Quitar carpeta",
-                                tint = Color(0xFFA1A1AA),
-                            )
-                        }
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (isFav) "Quitar de favoritas" else "Añadir a favoritas") },
+                            leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onToggleDriveFolderFavorite(folder)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Sincronizar offline") },
+                            leadingIcon = { Icon(Icons.Default.CloudDownload, contentDescription = null) },
+                            enabled = !isSyncing,
+                            onClick = {
+                                menuExpanded = false
+                                onSyncDriveFolder(folder)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Quitar carpeta") },
+                            leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null) },
+                            enabled = !isSyncing,
+                            onClick = {
+                                menuExpanded = false
+                                onRemoveDriveFolder(folder)
+                            },
+                        )
                     }
                 }
             }
@@ -801,45 +870,90 @@ private fun LibraryHomeContent(
                 SectionHeader("Carpetas locales")
             }
             items(localFolders, key = { "local_${it.treeUri}" }) { folder ->
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFF1F1F24),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenLocalFolder(folder) },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                val isFav = favoriteKeys.contains(FavoriteFolderEntity.localRootKey(folder.treeUri))
+                var menuExpanded by remember(folder.treeUri) { mutableStateOf(false) }
+                val actionSize = if (isCompact) 38.dp else 44.dp
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFF1F1F24),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = { onOpenLocalFolder(folder) },
+                                onLongClick = { menuExpanded = true },
+                            ),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Smartphone,
-                            contentDescription = null,
-                            tint = Color(0xFF60A5FA),
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = folder.name,
-                                color = Color(0xFFF4F4F5),
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "Local",
-                                color = Color(0xFFA1A1AA),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        IconButton(onClick = { onRemoveLocalFolder(folder) }) {
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = if (isCompact) 12.dp else 16.dp,
+                                vertical = 14.dp,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
+                        ) {
                             Icon(
-                                imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = "Quitar carpeta local",
-                                tint = Color(0xFFA1A1AA),
+                                imageVector = Icons.Default.Smartphone,
+                                contentDescription = null,
+                                tint = Color(0xFF60A5FA),
+                                modifier = Modifier.size(28.dp),
                             )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = folder.name,
+                                    color = Color(0xFFF4F4F5),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "Local",
+                                    color = Color(0xFFA1A1AA),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            IconButton(
+                                onClick = { onToggleLocalFolderFavorite(folder) },
+                                modifier = Modifier.size(actionSize),
+                            ) {
+                                Icon(
+                                    imageVector = if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
+                                    contentDescription = if (isFav) "Quitar de favoritas" else "Añadir a favoritas",
+                                    tint = if (isFav) Color(0xFFF59E0B) else Color(0xFFA1A1AA),
+                                )
+                            }
+                            IconButton(
+                                onClick = { onRemoveLocalFolder(folder) },
+                                modifier = Modifier.size(actionSize),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "Quitar carpeta local",
+                                    tint = Color(0xFFA1A1AA),
+                                )
+                            }
                         }
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (isFav) "Quitar de favoritas" else "Añadir a favoritas") },
+                            leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onToggleLocalFolderFavorite(folder)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Quitar carpeta local") },
+                            leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onRemoveLocalFolder(folder)
+                            },
+                        )
                     }
                 }
             }
@@ -880,7 +994,7 @@ private fun DriveFolderItemsContent(
     ) {
         items(items, key = { it.fileId }) { item ->
             val isOpening = openingFileId == item.fileId
-            val isFav = item.isFolder && favoriteKeys.contains("drive_${item.fileId}")
+            val isFav = item.isFolder && favoriteKeys.contains(FavoriteFolderEntity.driveKey(item.fileId))
             var menuExpanded by remember(item.fileId) { mutableStateOf(false) }
 
             val rowModifier = if (item.isFolder) {
@@ -1012,7 +1126,7 @@ private fun LocalFolderItemsContent(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(items, key = { it.documentId }) { item ->
-            val isFav = item.isFolder && favoriteKeys.contains("local_${treeUri}|${item.documentId}")
+            val isFav = item.isFolder && favoriteKeys.contains(FavoriteFolderEntity.localKey(treeUri, item.documentId))
             var menuExpanded by remember(item.documentId) { mutableStateOf(false) }
 
             val rowModifier = if (item.isFolder) {

@@ -226,11 +226,13 @@ fun main(args: Array<String>) {
                             onSyncFavoriteFolder = { controller.syncFavoriteFolder(it) },
                             onRemoveFavoriteFolder = { controller.removeFavoriteFolder(it) },
                             onOpenDriveFolder = { controller.openDriveFolder(it) },
+                            onTogglePinnedDriveFolderFavorite = { controller.togglePinnedDriveFolderFavorite(it) },
                             onSyncDriveFolder = {
                                 controller.syncDriveFolderOffline(it.folderId, it.folderId, it.resourceKey)
                             },
                             onRemoveDriveFolder = { controller.unpinDriveFolder(it) },
                             onOpenLocalFolder = { controller.openLocalFolder(it) },
+                            onToggleRootLocalFolderFavorite = { controller.toggleRootLocalFolderFavorite(it) },
                             onRemoveLocalFolder = { controller.removeLocalFolder(it) },
                             onNavigateBreadcrumb = { controller.navigateBreadcrumb(it) },
                             onNavigateUpFolder = { controller.navigateUpFolder() },
