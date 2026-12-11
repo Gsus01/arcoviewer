@@ -50,6 +50,8 @@ import com.arcoviewer.app.pdf.DesktopRenderedPage
 import com.arcoviewer.app.pdf.PageDimensions
 import com.arcoviewer.app.pdf.PageTransform
 import com.arcoviewer.app.pdf.ReadingMode
+import com.arcoviewer.app.pdf.SpreadNavigation
+import com.arcoviewer.app.pdf.VisibleSpreadPage
 import java.util.IdentityHashMap
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -136,7 +138,8 @@ fun DesktopScoreCanvas(
     modifier: Modifier = Modifier,
     documentKey: String,
     readingMode: ReadingMode,
-    halfTurnActive: Boolean,
+    pagesPerView: Int = 1,
+    halfTurnStep: Int,
     pageDimensions: List<PageDimensions>,
     singlePageIndex: Int,
     renderedPages: Map<Int, DesktopRenderedPage>,
@@ -175,12 +178,14 @@ fun DesktopScoreCanvas(
         pathCache.pruneStrokes(strokesByPage)
     }
 
-    val continuousSlots = remember(pageDimensions) {
-        CoordinateMapper.buildContinuousLayout(pageDimensions)
+    val safeCols = pagesPerView.coerceAtLeast(1)
+    val continuousSlots = remember(pageDimensions, safeCols) {
+        CoordinateMapper.buildContinuousLayout(pageDimensions, columns = safeCols)
     }
 
     val latestReadingMode by rememberUpdatedState(readingMode)
-    val latestHalfTurn by rememberUpdatedState(halfTurnActive)
+    val latestPagesPerView by rememberUpdatedState(safeCols)
+    val latestHalfTurnStep by rememberUpdatedState(halfTurnStep)
     val latestSinglePage by rememberUpdatedState(singlePageIndex)
     val latestPageDims by rememberUpdatedState(pageDimensions)
     val latestSlots by rememberUpdatedState(continuousSlots)
@@ -209,20 +214,6 @@ fun DesktopScoreCanvas(
     // Reset pan on page change in SINGLE_PAGE mode only.
     LaunchedEffect(singlePageIndex, documentKey) {
         if (latestReadingMode == ReadingMode.SINGLE_PAGE) {
-            panX = 0f
-            panY = 0f
-        }
-    }
-
-    // Jump scroll position only when switching into CONTINUOUS mode or opening a new document
-    // (never during continuous scroll updates, which would snap backward at high zoom).
-    LaunchedEffect(readingMode, documentKey) {
-        if (readingMode == ReadingMode.CONTINUOUS && continuousSlots.isNotEmpty() && viewSize.width > 0) {
-            val idx = latestSinglePage.coerceIn(0, continuousSlots.lastIndex)
-            val crop = effectiveCrop(latestRendered, idx, layoutUsesCrop)
-            val baseScale = viewSize.width.toFloat() / (CoordinateMapper.CANONICAL_PAGE_WIDTH * crop.width)
-            docScrollY = continuousSlots[idx].topDocY * (baseScale * zoomScale)
-        } else if (readingMode == ReadingMode.SINGLE_PAGE) {
             panX = 0f
             panY = 0f
         }
@@ -274,6 +265,28 @@ fun DesktopScoreCanvas(
         latestOnVisible(bestIdx)
     }
 
+    // Jump scroll position when switching into CONTINUOUS mode, changing column count, or opening a new document
+    // (never during continuous scroll updates, which would snap backward at high zoom).
+    LaunchedEffect(readingMode, safeCols, documentKey) {
+        zoomScale = 1f
+        panX = 0f
+        panY = 0f
+        if (readingMode == ReadingMode.CONTINUOUS && continuousSlots.isNotEmpty() && viewSize.width > 0) {
+            val idx = latestSinglePage.coerceIn(0, continuousSlots.lastIndex)
+            val crop = effectiveCrop(latestRendered, idx, layoutUsesCrop)
+            val anchorTf = CoordinateMapper.computeContinuousPageTransform(
+                slot = continuousSlots[idx],
+                viewWidth = viewSize.width.toFloat(),
+                cropRect = crop,
+                zoomScale = 1f,
+                panX = 0f,
+                scrollY = 0f,
+            )
+            docScrollY = clampContinuousScroll(anchorTf.offsetY.coerceAtLeast(0f))
+            reportVisibleContinuousPage(docScrollY)
+        }
+    }
+
     DisposableEffect(viewportController, documentKey) {
         viewportController.onScrollContinuous = { deltaScreens ->
             if (latestReadingMode == ReadingMode.CONTINUOUS && viewSize.height > 0) {
@@ -284,11 +297,12 @@ fun DesktopScoreCanvas(
         viewportController.onAdjustZoom = { factor ->
             val next = (zoomScale * factor).coerceIn(CoordinateMapper.MIN_ZOOM, CoordinateMapper.MAX_ZOOM)
             if (next != zoomScale) {
-                if (latestReadingMode == ReadingMode.CONTINUOUS) {
-                    val ratio = next / zoomScale
-                    docScrollY = clampContinuousScroll(docScrollY * ratio)
-                }
+                val ratio = next / zoomScale
                 zoomScale = next
+                if (latestReadingMode == ReadingMode.CONTINUOUS) {
+                    docScrollY = clampContinuousScroll(docScrollY * ratio)
+                    reportVisibleContinuousPage(docScrollY)
+                }
                 latestOnManualAdjust()
             }
         }
@@ -319,20 +333,65 @@ fun DesktopScoreCanvas(
         )
     }
 
+    fun computeVisibleSpreadTransforms(
+        pageIdx: Int = latestSinglePage,
+        step: Int = latestHalfTurnStep,
+        cols: Int = latestPagesPerView,
+        dims: List<PageDimensions> = latestPageDims,
+        rendered: Map<Int, DesktopRenderedPage> = latestRendered,
+        w: Float = viewSize.width.toFloat(),
+        h: Float = viewSize.height.toFloat(),
+    ): List<Pair<VisibleSpreadPage, PageTransform>> {
+        val visible = SpreadNavigation.visibleSpreadPages(pageIdx, step, cols, dims.size)
+        if (visible.isEmpty()) return emptyList()
+        val transforms = CoordinateMapper.computeSpreadPageTransforms(
+            pages = visible.map { it.pageIndex to dims[it.pageIndex] },
+            viewWidth = w,
+            viewHeight = h,
+            cropRectOf = { idx -> effectiveCrop(rendered, idx, layoutUsesCrop) },
+            zoomScale = zoomScale,
+            panX = panX,
+            panY = panY,
+        )
+        return visible.zip(transforms) { v, (_, tf) -> v to tf }
+    }
+
+    fun transformForPage(pageIdx: Int): PageTransform? {
+        if (viewSize.width <= 0 || viewSize.height <= 0 || pageIdx !in latestPageDims.indices) return null
+        if (latestReadingMode == ReadingMode.SINGLE_PAGE) {
+            if (latestPagesPerView == 1) {
+                return computeSinglePageTransform(pageIdx)
+            }
+            return computeVisibleSpreadTransforms()
+                .firstOrNull { it.first.pageIndex == pageIdx }
+                ?.second
+                ?: computeSinglePageTransform(pageIdx)
+        }
+        val slot = latestSlots.getOrNull(pageIdx) ?: return null
+        return CoordinateMapper.computeContinuousPageTransform(
+            slot = slot,
+            viewWidth = viewSize.width.toFloat(),
+            cropRect = effectiveCrop(latestRendered, latestSinglePage, layoutUsesCrop),
+            zoomScale = zoomScale,
+            panX = panX,
+            scrollY = docScrollY,
+        )
+    }
+
     fun findPageAndTransformAt(viewPos: Offset): Pair<Int, PageTransform>? {
         if (viewSize.width <= 0 || viewSize.height <= 0 || latestPageDims.isEmpty()) return null
         if (latestReadingMode == ReadingMode.SINGLE_PAGE) {
-            if (latestHalfTurn && latestSinglePage + 1 < latestPageDims.size) {
+            if (latestPagesPerView == 1 && latestHalfTurnStep > 0 && latestSinglePage + 1 < latestPageDims.size) {
                 val splitY = viewSize.height * 0.5f
                 val targetPage = if (viewPos.y < splitY) latestSinglePage + 1 else latestSinglePage
                 val tf = computeSinglePageTransform(targetPage) ?: return null
                 return targetPage to tf
             }
-            val idx = latestSinglePage.coerceIn(0, latestPageDims.lastIndex)
-            val tf = computeSinglePageTransform(idx) ?: return null
-            return idx to tf
+            val spread = computeVisibleSpreadTransforms().map { it.first.pageIndex to it.second }
+            return CoordinateMapper.findHitPage(viewPos.x, viewPos.y, spread)
         }
         val crop = effectiveCrop(latestRendered, latestSinglePage, layoutUsesCrop)
+        val candidates = ArrayList<Pair<Int, PageTransform>>()
         for (slot in latestSlots) {
             val tf = CoordinateMapper.computeContinuousPageTransform(
                 slot = slot,
@@ -344,11 +403,11 @@ fun DesktopScoreCanvas(
             )
             val top = tf.offsetY
             val bottom = top + slot.canonicalHeight * tf.scale
-            if (viewPos.y in (top - 24f)..(bottom + 24f)) {
-                return slot.pageIndex to tf
+            if (bottom >= -80f && top <= viewSize.height + 80f) {
+                candidates.add(slot.pageIndex to tf)
             }
         }
-        return null
+        return CoordinateMapper.findHitPage(viewPos.x, viewPos.y, candidates)
     }
 
     Canvas(
@@ -442,14 +501,15 @@ fun DesktopScoreCanvas(
                                 val nextZoom = (zoomScale * factor).coerceIn(CoordinateMapper.MIN_ZOOM, CoordinateMapper.MAX_ZOOM)
                                 if (nextZoom != zoomScale) {
                                     val ratio = nextZoom / zoomScale
+                                    zoomScale = nextZoom
                                     if (latestReadingMode == ReadingMode.CONTINUOUS) {
                                         val anchorY = change.position.y
                                         docScrollY = clampContinuousScroll((docScrollY + anchorY) * ratio - anchorY)
+                                        reportVisibleContinuousPage(docScrollY)
                                     } else {
                                         panX *= ratio
                                         panY *= ratio
                                     }
-                                    zoomScale = nextZoom
                                     latestOnManualAdjust()
                                 }
                             } else if (latestReadingMode == ReadingMode.CONTINUOUS) {
@@ -551,21 +611,7 @@ fun DesktopScoreCanvas(
 
                             when {
                                 isDrawing && activeStrokePageIndex >= 0 -> {
-                                    val tf = if (latestReadingMode == ReadingMode.SINGLE_PAGE) {
-                                        computeSinglePageTransform(activeStrokePageIndex)
-                                    } else {
-                                        val slot = latestSlots.getOrNull(activeStrokePageIndex)
-                                        slot?.let {
-                                            CoordinateMapper.computeContinuousPageTransform(
-                                                slot = it,
-                                                viewWidth = viewSize.width.toFloat(),
-                                                cropRect = effectiveCrop(latestRendered, latestSinglePage, layoutUsesCrop),
-                                                zoomScale = zoomScale,
-                                                panX = panX,
-                                                scrollY = docScrollY,
-                                            )
-                                        }
-                                    }
+                                    val tf = transformForPage(activeStrokePageIndex)
                                     if (tf != null) {
                                         val px = tf.viewToPageX(pos.x)
                                         val py = tf.viewToPageY(pos.y)
@@ -638,7 +684,7 @@ fun DesktopScoreCanvas(
         fun symbolsFor(idx: Int): List<MusicSymbolAnnotation> = erasingPreviewSymbols[idx] ?: symbolsByPage[idx].orEmpty()
 
         if (readingMode == ReadingMode.SINGLE_PAGE) {
-            if (halfTurnActive && singlePageIndex + 1 < pageDimensions.size) {
+            if (safeCols == 1 && halfTurnStep > 0 && singlePageIndex + 1 < pageDimensions.size) {
                 val splitY = size.height * 0.5f
                 clipRect(0f, 0f, size.width, splitY) {
                     val tfNext = computeSinglePageTransform(singlePageIndex + 1)
@@ -681,9 +727,17 @@ fun DesktopScoreCanvas(
                     strokeWidth = 2.5f,
                 )
             } else {
-                val idx = singlePageIndex.coerceIn(0, pageDimensions.lastIndex)
-                val tf = computeSinglePageTransform(idx)
-                if (tf != null) {
+                val spread = computeVisibleSpreadTransforms(
+                    pageIdx = singlePageIndex,
+                    step = halfTurnStep,
+                    cols = safeCols,
+                    dims = pageDimensions,
+                    rendered = renderedPages,
+                    w = size.width,
+                    h = size.height,
+                )
+                for ((visiblePage, tf) in spread) {
+                    val idx = visiblePage.pageIndex
                     drawPageLayer(
                         pageIndex = idx,
                         tf = tf,
@@ -696,6 +750,18 @@ fun DesktopScoreCanvas(
                         symbolRenderer = symbolRenderer,
                         pathCache = pathCache,
                     )
+                    if (visiblePage.isPreTurned) {
+                        // Subtle amber top accent bar marks pages pre-turned ahead of the current spread.
+                        val barLeft = tf.pageToViewX(tf.visibleLeftCanonical)
+                        val barRight = tf.pageToViewX(tf.visibleRightCanonical)
+                        val barY = tf.pageToViewY(tf.visibleTopCanonical) + 2f
+                        drawLine(
+                            color = Color(0xDDF59E0B),
+                            start = Offset(barLeft, barY),
+                            end = Offset(barRight, barY),
+                            strokeWidth = 4f,
+                        )
+                    }
                 }
             }
         } else {
@@ -772,6 +838,40 @@ private fun applyEraseSegment(
 }
 
 private fun DrawScope.drawPageLayer(
+    pageIndex: Int,
+    tf: PageTransform,
+    rendered: DesktopRenderedPage?,
+    strokes: List<ArcoStroke>,
+    symbols: List<MusicSymbolAnnotation>,
+    activeStrokePageIndex: Int,
+    activeStrokePoints: List<ArcoStrokePoint>,
+    activeStrokeStyle: LiveStrokeStyle?,
+    symbolRenderer: DesktopMusicSymbolRenderer,
+    pathCache: CachedPathStore,
+) {
+    if (tf.hasCustomVisibleClip) {
+        clipRect(
+            left = tf.pageToViewX(tf.visibleLeftCanonical),
+            top = tf.pageToViewY(tf.visibleTopCanonical),
+            right = tf.pageToViewX(tf.visibleRightCanonical),
+            bottom = tf.pageToViewY(tf.visibleBottomCanonical),
+        ) {
+            drawPageLayerContent(
+                pageIndex, tf, rendered, strokes, symbols,
+                activeStrokePageIndex, activeStrokePoints, activeStrokeStyle,
+                symbolRenderer, pathCache,
+            )
+        }
+    } else {
+        drawPageLayerContent(
+            pageIndex, tf, rendered, strokes, symbols,
+            activeStrokePageIndex, activeStrokePoints, activeStrokeStyle,
+            symbolRenderer, pathCache,
+        )
+    }
+}
+
+private fun DrawScope.drawPageLayerContent(
     pageIndex: Int,
     tf: PageTransform,
     rendered: DesktopRenderedPage?,

@@ -66,6 +66,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -84,8 +85,11 @@ import com.arcoviewer.app.ink.InkTool
 import com.arcoviewer.app.ink.InkToolState
 import com.arcoviewer.app.music.MusicSymbolAnnotation
 import com.arcoviewer.app.music.SymbolCategory
+import com.arcoviewer.app.pdf.CoordinateMapper
 import com.arcoviewer.app.pdf.PageDimensions
+import com.arcoviewer.app.pdf.PagesPerView
 import com.arcoviewer.app.pdf.ReadingMode
+import com.arcoviewer.app.pdf.SpreadNavigation
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -117,8 +121,10 @@ data class ScoreViewerUiState(
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val readingMode: ReadingMode = ReadingMode.CONTINUOUS,
+    val pagesPerView: PagesPerView = PagesPerView.AUTO,
+    val effectivePagesPerView: Int = 1,
     val halfPageTurnEnabled: Boolean = false,
-    val halfTurnActive: Boolean = false,
+    val halfTurnStep: Int = 0,
     val autoRecognizeEnabled: Boolean = false,
     val enabledSymbolCategories: Set<SymbolCategory> = SymbolCategory.DEFAULT_ENABLED,
     val cropFitted: Boolean = false,
@@ -128,7 +134,9 @@ data class ScoreViewerUiState(
     val settingsOpen: Boolean = false,
     val toolState: InkToolState = InkToolState(),
     val errorMessage: String? = null,
-)
+) {
+    val halfTurnActive: Boolean get() = halfTurnStep > 0
+}
 
 private enum class ActivePopover {
     NONE,
@@ -152,6 +160,8 @@ fun ScoreViewerScreen(
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
     onReadingModeChange: (ReadingMode) -> Unit,
+    onPagesPerViewChange: (PagesPerView) -> Unit,
+    onEffectivePagesPerViewChanged: (Int) -> Unit,
     onHalfPageTurnEnabledChange: (Boolean) -> Unit,
     onToggleAutoRecognize: () -> Unit,
     onToggleSymbolCategory: (SymbolCategory) -> Unit,
@@ -169,6 +179,17 @@ fun ScoreViewerScreen(
             .background(Color(0xFF141416)),
     ) {
         val isCompact = maxWidth < 600.dp
+        val resolvedPagesPerView = remember(state.pagesPerView, maxWidth, maxHeight, state.pageCount) {
+            CoordinateMapper.resolvePageColumns(
+                mode = state.pagesPerView,
+                widthDp = maxWidth.value,
+                heightDp = maxHeight.value,
+                pageCount = state.pageCount,
+            )
+        }
+        LaunchedEffect(resolvedPagesPerView) {
+            onEffectivePagesPerViewChanged(resolvedPagesPerView)
+        }
         if (state.pageCount == 0) {
             EmptyScoreState(
                 errorMessage = state.errorMessage,
@@ -191,11 +212,13 @@ fun ScoreViewerScreen(
             shape = RoundedCornerShape(14.dp),
             color = Color(0x88141416),
         ) {
-            val pageBadgeText = if (state.readingMode == ReadingMode.SINGLE_PAGE && state.halfTurnActive && state.pageIndex + 1 < state.pageCount) {
-                "${state.pageIndex + 1}→${state.pageIndex + 2} / ${state.pageCount}"
-            } else {
-                "${state.pageIndex + 1} / ${state.pageCount}"
-            }
+            val pageBadgeText = SpreadNavigation.formatPageLabel(
+                readingMode = state.readingMode,
+                pageIndex = state.pageIndex,
+                halfTurnStep = state.halfTurnStep,
+                columns = resolvedPagesPerView,
+                pageCount = state.pageCount,
+            )
             Text(
                 text = pageBadgeText,
                 color = Color(0xFFE4E4E7),
@@ -342,9 +365,12 @@ fun ScoreViewerScreen(
         if (state.settingsOpen) {
             SettingsDialog(
                 readingMode = state.readingMode,
+                pagesPerView = state.pagesPerView,
+                resolvedPagesPerView = resolvedPagesPerView,
                 halfPageTurnEnabled = state.halfPageTurnEnabled,
                 enabledSymbolCategories = state.enabledSymbolCategories,
                 onReadingModeChange = onReadingModeChange,
+                onPagesPerViewChange = onPagesPerViewChange,
                 onHalfPageTurnEnabledChange = onHalfPageTurnEnabledChange,
                 onToggleSymbolCategory = onToggleSymbolCategory,
                 onDismiss = onCloseSettings,
@@ -370,9 +396,12 @@ fun ScoreViewerScreen(
 @Composable
 fun SettingsDialog(
     readingMode: ReadingMode,
+    pagesPerView: PagesPerView = PagesPerView.AUTO,
+    resolvedPagesPerView: Int? = null,
     halfPageTurnEnabled: Boolean,
     enabledSymbolCategories: Set<SymbolCategory>,
     onReadingModeChange: (ReadingMode) -> Unit,
+    onPagesPerViewChange: (PagesPerView) -> Unit = {},
     onHalfPageTurnEnabledChange: (Boolean) -> Unit,
     onToggleSymbolCategory: (SymbolCategory) -> Unit,
     onDismiss: () -> Unit,
@@ -398,7 +427,7 @@ fun SettingsDialog(
                 )
                 ReadingModeOption(
                     title = "Página a página",
-                    subtitle = "Una página por vista con paso por bordes o deslizamiento.",
+                    subtitle = "Paso por bordes, teclado/pedal o deslizamiento.",
                     selected = readingMode == ReadingMode.SINGLE_PAGE,
                     onClick = { onReadingModeChange(ReadingMode.SINGLE_PAGE) },
                 )
@@ -421,7 +450,7 @@ fun SettingsDialog(
                                     fontWeight = FontWeight.Medium,
                                 )
                                 Text(
-                                    text = "Muestra primero la mitad superior de la página siguiente.",
+                                    text = "Adelanta media página (1 pág.) o la página izquierda del siguiente pliego (2–3 págs.).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color(0xFFA1A1AA),
                                 )
@@ -434,6 +463,59 @@ fun SettingsDialog(
                         }
                     }
                 }
+
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Páginas en pantalla",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color(0xFFF59E0B),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PagesPerView.entries.forEach { option ->
+                        val selected = pagesPerView == option
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) Color(0x33F59E0B) else Color(0x14FFFFFF),
+                            modifier = Modifier
+                                .weight(1f)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) Color(0xFFF59E0B) else Color(0x26FFFFFF),
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .clickable { onPagesPerViewChange(option) },
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) Color(0xFFF59E0B) else Color(0xFFE4E4E7),
+                                )
+                            }
+                        }
+                    }
+                }
+                val pagesHint = if (pagesPerView == PagesPerView.AUTO) {
+                    val nowLabel = resolvedPagesPerView?.let { n ->
+                        " (ahora: $n ${if (n == 1) "página" else "páginas"})"
+                    }.orEmpty()
+                    "Automático según el tamaño de la pantalla$nowLabel."
+                } else {
+                    val n = pagesPerView.fixedCount ?: 1
+                    "Muestra $n ${if (n == 1) "página" else "páginas"} lado a lado."
+                }
+                Text(
+                    text = pagesHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFA1A1AA),
+                )
 
                 Spacer(Modifier.height(6.dp))
                 Text(

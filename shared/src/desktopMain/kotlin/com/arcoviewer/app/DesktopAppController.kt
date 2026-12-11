@@ -32,7 +32,9 @@ import com.arcoviewer.app.music.SymbolCategory
 import com.arcoviewer.app.pdf.DesktopPdfAnnotationBackend
 import com.arcoviewer.app.pdf.DesktopPdfDocumentController
 import com.arcoviewer.app.pdf.DesktopRenderedPage
+import com.arcoviewer.app.pdf.PagesPerView
 import com.arcoviewer.app.pdf.ReadingMode
+import com.arcoviewer.app.pdf.SpreadNavigation
 import com.arcoviewer.app.storage.ArcoStrokeStore
 import com.arcoviewer.app.storage.AtomicFileIO
 import com.arcoviewer.app.storage.DesktopAppDirs
@@ -77,6 +79,7 @@ enum class DesktopAppScreen {
 @Serializable
 private data class DesktopPrefs(
     val readingMode: ReadingMode = ReadingMode.CONTINUOUS,
+    val pagesPerView: PagesPerView = PagesPerView.AUTO,
     val halfPageTurnEnabled: Boolean = false,
     val autoRecognizeEnabled: Boolean = false,
     val enabledSymbolCategories: Set<SymbolCategory> = SymbolCategory.DEFAULT_ENABLED,
@@ -174,6 +177,7 @@ class DesktopAppController(
         val prefs = loadPrefs()
         viewerState = viewerState.copy(
             readingMode = prefs.readingMode,
+            pagesPerView = prefs.pagesPerView,
             halfPageTurnEnabled = prefs.halfPageTurnEnabled,
             autoRecognizeEnabled = prefs.autoRecognizeEnabled,
             enabledSymbolCategories = prefs.enabledSymbolCategories,
@@ -184,10 +188,21 @@ class DesktopAppController(
         attemptSilentDriveSignIn()
     }
 
+    private fun currentVisiblePageIndices(): List<Int> =
+        SpreadNavigation.visiblePages(
+            readingMode = viewerState.readingMode,
+            pageIndex = viewerState.pageIndex,
+            halfTurnStep = viewerState.halfTurnStep,
+            columns = viewerState.effectivePagesPerView,
+            pageCount = viewerState.pageCount,
+        )
+
     fun viewerStateWithAnnotations(): ScoreViewerUiState {
-        val page = viewerState.pageIndex
-        val hasAnns = strokesByPage[page].orEmpty().isNotEmpty() ||
-            viewerState.symbolsByPage[page].orEmpty().isNotEmpty()
+        val visible = currentVisiblePageIndices()
+        val hasAnns = visible.any { page ->
+            strokesByPage[page].orEmpty().isNotEmpty() ||
+                viewerState.symbolsByPage[page].orEmpty().isNotEmpty()
+        }
         return viewerState.copy(hasCurrentPageAnnotations = hasAnns)
     }
 
@@ -202,6 +217,7 @@ class DesktopAppController(
     private fun savePrefs() {
         val snapshot = DesktopPrefs(
             readingMode = viewerState.readingMode,
+            pagesPerView = viewerState.pagesPerView,
             halfPageTurnEnabled = viewerState.halfPageTurnEnabled,
             autoRecognizeEnabled = viewerState.autoRecognizeEnabled,
             enabledSymbolCategories = viewerState.enabledSymbolCategories,
@@ -897,11 +913,11 @@ class DesktopAppController(
         renderedPages = emptyMap()
         viewerState = viewerState.copy(
             pageIndex = clamped,
+            halfTurnStep = 0,
             pageCount = reopened.pageCount,
             pageDimensions = reopened.pageDimensions,
         )
-        ensurePageLoaded(clamped)
-        ensurePageLoaded(clamped + 1)
+        preloadAroundCurrentPage()
     }
 
     private fun activateController(
@@ -931,7 +947,7 @@ class DesktopAppController(
             programEntries = prog?.entries.orEmpty(),
             activeProgramEntryId = programEntryId,
             pageIndex = 0,
-            halfTurnActive = false,
+            halfTurnStep = 0,
             pageCount = newController.pageCount,
             pageDimensions = newController.pageDimensions,
             symbolsByPage = emptyMap(),
@@ -942,8 +958,17 @@ class DesktopAppController(
             cropCommandValue = false,
             errorMessage = null,
         )
-        ensurePageLoaded(0)
-        ensurePageLoaded(1)
+        preloadAroundCurrentPage()
+    }
+
+    private fun preloadAroundCurrentPage() {
+        val doc = pdfController ?: return
+        SpreadNavigation.pagesToPreload(
+            pageIndex = viewerState.pageIndex,
+            halfTurnStep = if (viewerState.readingMode == ReadingMode.SINGLE_PAGE) viewerState.halfTurnStep else 0,
+            columns = viewerState.effectivePagesPerView,
+            pageCount = doc.pageCount,
+        ).forEach(::ensurePageLoaded)
     }
 
     fun returnToLibrary() {
@@ -953,43 +978,32 @@ class DesktopAppController(
     }
 
     fun stepSinglePage(delta: Int) {
-        if (viewerState.readingMode == ReadingMode.SINGLE_PAGE && viewerState.halfPageTurnEnabled) {
-            if (delta > 0) {
-                if (!viewerState.halfTurnActive && viewerState.pageIndex + 1 < viewerState.pageCount) {
-                    viewerState = viewerState.copy(halfTurnActive = true)
-                    ensurePageLoaded(viewerState.pageIndex + 1)
-                    ensurePageLoaded(viewerState.pageIndex + 2)
-                } else if (viewerState.halfTurnActive) {
-                    goToPage(viewerState.pageIndex + 1)
-                }
-            } else if (delta < 0) {
-                if (viewerState.halfTurnActive) {
-                    viewerState = viewerState.copy(halfTurnActive = false)
-                } else {
-                    goToPage(viewerState.pageIndex - 1)
-                }
-            }
-            return
-        }
-        goToPage(viewerState.pageIndex + delta)
+        val doc = pdfController ?: return
+        val next = SpreadNavigation.step(
+            currentPageIndex = viewerState.pageIndex,
+            currentHalfTurnStep = viewerState.halfTurnStep,
+            delta = delta,
+            columns = viewerState.effectivePagesPerView,
+            pageCount = doc.pageCount,
+            halfPageTurnEnabled = viewerState.readingMode == ReadingMode.SINGLE_PAGE && viewerState.halfPageTurnEnabled,
+        )
+        if (next.pageIndex == viewerState.pageIndex && next.halfTurnStep == viewerState.halfTurnStep) return
+        viewerState = viewerState.copy(pageIndex = next.pageIndex, halfTurnStep = next.halfTurnStep)
+        preloadAroundCurrentPage()
     }
 
     fun goToPage(target: Int) {
         val doc = pdfController ?: return
         val clamped = target.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
-        if (clamped == viewerState.pageIndex && !viewerState.halfTurnActive && renderedPages[clamped] != null) return
-        viewerState = viewerState.copy(pageIndex = clamped, halfTurnActive = false)
-        ensurePageLoaded(clamped)
-        ensurePageLoaded(clamped + 1)
-        ensurePageLoaded(clamped - 1)
+        if (clamped == viewerState.pageIndex && viewerState.halfTurnStep == 0 && renderedPages[clamped] != null) return
+        viewerState = viewerState.copy(pageIndex = clamped, halfTurnStep = 0)
+        preloadAroundCurrentPage()
     }
 
     fun onVisiblePageChanged(visibleIdx: Int) {
         if (viewerState.pageIndex != visibleIdx) {
             viewerState = viewerState.copy(pageIndex = visibleIdx)
-            ensurePageLoaded(visibleIdx)
-            ensurePageLoaded(visibleIdx + 1)
-            ensurePageLoaded(visibleIdx - 1)
+            preloadAroundCurrentPage()
         }
     }
 
@@ -1033,10 +1047,11 @@ class DesktopAppController(
         pages: Map<Int, DesktopRenderedPage>,
         centerPage: Int,
     ): Map<Int, DesktopRenderedPage> {
-        if (pages.size <= MAX_RESIDENT_PAGES) return pages
+        val cap = maxOf(MAX_RESIDENT_PAGES, viewerState.effectivePagesPerView * 6)
+        if (pages.size <= cap) return pages
         return pages.entries
             .sortedBy { abs(it.key - centerPage) }
-            .take(MAX_RESIDENT_PAGES)
+            .take(cap)
             .associate { it.key to it.value }
     }
 
@@ -1181,7 +1196,14 @@ class DesktopAppController(
 
     fun clearCurrentPage() {
         cancelPendingRecognition()
-        commitAnnotations(viewerState.pageIndex, emptyList(), emptyList(), emptyList())
+        val pagesToClear = currentVisiblePageIndices().filter { page ->
+            strokesByPage[page].orEmpty().isNotEmpty() ||
+                viewerState.symbolsByPage[page].orEmpty().isNotEmpty()
+        }
+        if (pagesToClear.isEmpty()) return
+        pagesToClear.forEach { page ->
+            commitAnnotations(page, emptyList(), emptyList(), emptyList())
+        }
     }
 
     private fun persistPage(
@@ -1325,12 +1347,25 @@ class DesktopAppController(
     }
 
     fun setReadingMode(mode: ReadingMode) {
-        viewerState = viewerState.copy(readingMode = mode, halfTurnActive = false)
+        viewerState = viewerState.copy(readingMode = mode, halfTurnStep = 0)
         savePrefs()
     }
 
+    fun setPagesPerView(mode: PagesPerView) {
+        viewerState = viewerState.copy(pagesPerView = mode, halfTurnStep = 0)
+        savePrefs()
+    }
+
+    fun setEffectivePagesPerView(columns: Int) {
+        val safeCols = columns.coerceAtLeast(1)
+        if (viewerState.effectivePagesPerView != safeCols) {
+            viewerState = viewerState.copy(effectivePagesPerView = safeCols, halfTurnStep = 0)
+            preloadAroundCurrentPage()
+        }
+    }
+
     fun setHalfPageTurnEnabled(enabled: Boolean) {
-        viewerState = viewerState.copy(halfPageTurnEnabled = enabled, halfTurnActive = false)
+        viewerState = viewerState.copy(halfPageTurnEnabled = enabled, halfTurnStep = 0)
         savePrefs()
     }
 
@@ -1415,7 +1450,7 @@ class DesktopAppController(
 
     companion object {
         private const val RENDER_WIDTH_PX = 1600
-        private const val MAX_RESIDENT_PAGES = 8
+        private const val MAX_RESIDENT_PAGES = 14
         private const val SYMBOL_GROUP_TIMEOUT_MS = 750L
     }
 }

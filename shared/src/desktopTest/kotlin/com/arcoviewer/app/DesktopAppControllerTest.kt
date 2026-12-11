@@ -5,6 +5,7 @@ import com.arcoviewer.app.ink.ArcoStrokePoint
 import com.arcoviewer.app.ink.InkTool
 import com.arcoviewer.app.ink.InkToolState
 import com.arcoviewer.app.music.MusicSymbolKind
+import com.arcoviewer.app.pdf.PagesPerView
 import com.arcoviewer.app.pdf.ReadingMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -254,6 +255,73 @@ class DesktopAppControllerTest {
                 waitUntil { ctrl.viewerState.title == "02_Beta" }
             } finally {
                 ctrl.close()
+            }
+        } finally {
+            dataDir.deleteRecursively()
+            cacheDir.deleteRecursively()
+            scoresDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun multiPageSpreadRollingHalfTurnPreloadsClearsVisibleAndPersistsPagesPerView() = runBlocking {
+        val dataDir = Files.createTempDirectory("arco_mp_data").toFile()
+        val cacheDir = Files.createTempDirectory("arco_mp_cache").toFile()
+        val scoresDir = Files.createTempDirectory("arco_mp_scores").toFile()
+        try {
+            val pdf = File(scoresDir, "Sonata.pdf")
+            createBlankPdf(pdf, pages = 5)
+
+            val ctrl = DesktopAppController(dataDir, cacheDir, uiDispatcher = Dispatchers.Default)
+            try {
+                ctrl.openSingleLocalPdf(pdf)
+                waitUntil { ctrl.activeScreen == DesktopAppScreen.VIEWER && ctrl.renderedPages[0] != null }
+
+                ctrl.setReadingMode(ReadingMode.SINGLE_PAGE)
+                ctrl.setPagesPerView(PagesPerView.TWO)
+                ctrl.setEffectivePagesPerView(2)
+                ctrl.setHalfPageTurnEnabled(true)
+
+                // Preloads both visible pages and upcoming spread
+                waitUntil { ctrl.renderedPages[0] != null && ctrl.renderedPages[1] != null && ctrl.renderedPages[2] != null }
+
+                // Annotate right-hand page (page 1) and verify clearCurrentPage clears it
+                val rightStroke = ArcoStroke(
+                    familyCode = InkToolState.FAMILY_PEN,
+                    colorArgb = InkToolState.COLOR_DIRECTOR_RED,
+                    size = 4f,
+                    points = listOf(ArcoStrokePoint(100f, 100f), ArcoStrokePoint(220f, 140f)),
+                )
+                ctrl.commitAnnotations(1, listOf(rightStroke), emptyList(), listOf(rightStroke))
+                assertTrue(ctrl.viewerStateWithAnnotations().hasCurrentPageAnnotations)
+                ctrl.clearCurrentPage()
+                assertFalse(ctrl.viewerStateWithAnnotations().hasCurrentPageAnnotations)
+
+                // Rolling half-turn: [0,1] -> [2,1] (halfTurnStep=1) -> [2,3] (pageIndex=2, halfTurnStep=0)
+                ctrl.stepSinglePage(+1)
+                assertEquals(0, ctrl.viewerState.pageIndex)
+                assertEquals(1, ctrl.viewerState.halfTurnStep)
+                assertTrue(ctrl.viewerState.halfTurnActive)
+
+                ctrl.stepSinglePage(+1)
+                assertEquals(2, ctrl.viewerState.pageIndex)
+                assertEquals(0, ctrl.viewerState.halfTurnStep)
+                assertFalse(ctrl.viewerState.halfTurnActive)
+
+                // Stepping back returns cleanly to [0,1]
+                ctrl.stepSinglePage(-1)
+                assertEquals(0, ctrl.viewerState.pageIndex)
+                assertEquals(0, ctrl.viewerState.halfTurnStep)
+            } finally {
+                ctrl.close()
+            }
+
+            // Restart and confirm PagesPerView.TWO persisted
+            val restarted = DesktopAppController(dataDir, cacheDir, uiDispatcher = Dispatchers.Default)
+            try {
+                assertEquals(PagesPerView.TWO, restarted.viewerState.pagesPerView)
+            } finally {
+                restarted.close()
             }
         } finally {
             dataDir.deleteRecursively()

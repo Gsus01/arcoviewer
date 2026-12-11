@@ -33,6 +33,8 @@ import com.arcoviewer.app.pdf.PageDimensions
 import com.arcoviewer.app.pdf.PageTransform
 import com.arcoviewer.app.pdf.ReadingMode
 import com.arcoviewer.app.pdf.RenderedPage
+import com.arcoviewer.app.pdf.SpreadNavigation
+import com.arcoviewer.app.pdf.VisibleSpreadPage
 import com.arcoviewer.app.pdf.toPageToViewMatrix
 import com.arcoviewer.app.pdf.toViewToPageMatrix
 import kotlin.math.abs
@@ -54,7 +56,8 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     var onManualViewportAdjusted: (() -> Unit)? = null
 
     private var readingMode: ReadingMode = ReadingMode.CONTINUOUS
-    private var halfTurnActive: Boolean = false
+    private var pagesPerView: Int = 1
+    private var halfTurnStep: Int = 0
     private var documentKey: String = ""
     private var pageDimensions: List<PageDimensions> = emptyList()
     private var continuousSlots: List<ContinuousPageSlot> = emptyList()
@@ -135,7 +138,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
             if (readingMode == ReadingMode.SINGLE_PAGE) {
                 val safeSingleIdx = currentSinglePageIndex.coerceIn(0, pageDimensions.lastIndex)
-                if (halfTurnActive && safeSingleIdx + 1 < pageDimensions.size) {
+                if (pagesPerView == 1 && halfTurnStep > 0 && safeSingleIdx + 1 < pageDimensions.size) {
                     val splitY = height * 0.5f
                     val nextPageIdx = safeSingleIdx + 1
 
@@ -152,7 +155,19 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
                     canvas.drawLine(0f, splitY, width.toFloat(), splitY, halfTurnDividerPaint)
                 } else {
-                    drawPage(canvas, safeSingleIdx, computeSinglePageTransform(safeSingleIdx))
+                    for ((visiblePage, tf) in computeVisibleSpreadTransforms()) {
+                        drawPage(canvas, visiblePage.pageIndex, tf)
+                        if (visiblePage.isPreTurned) {
+                            val topY = tf.pageToViewY(tf.visibleTopCanonical) + halfTurnDividerPaint.strokeWidth * 0.5f
+                            canvas.drawLine(
+                                tf.pageToViewX(tf.visibleLeftCanonical),
+                                topY,
+                                tf.pageToViewX(tf.visibleRightCanonical),
+                                topY,
+                                halfTurnDividerPaint,
+                            )
+                        }
+                    }
                 }
             } else {
                 drawVisibleContinuousPages(canvas)
@@ -175,8 +190,8 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             val topView = transform.pageToViewY(0f)
             val bottomView = transform.pageToViewY(slot.canonicalHeight)
 
-            // Skip pages outside viewport, but pre-request 1 screen height ahead/behind.
-            if (bottomView < -height * 0.6f || topView > height * 1.6f) continue
+            // Skip pages outside viewport, pre-requesting a bounded buffer ahead/behind.
+            if (bottomView < -height * 0.35f || topView > height * 1.35f) continue
             if (renderedPages[slot.pageIndex] == null) {
                 onRequestPage?.invoke(slot.pageIndex)
             }
@@ -199,6 +214,16 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     }
 
     private fun drawPage(canvas: Canvas, pageIndex: Int, transform: PageTransform) {
+        val clipped = transform.hasCustomVisibleClip
+        if (clipped) {
+            canvas.save()
+            canvas.clipRect(
+                transform.pageToViewX(transform.visibleLeftCanonical),
+                transform.pageToViewY(transform.visibleTopCanonical),
+                transform.pageToViewX(transform.visibleRightCanonical),
+                transform.pageToViewY(transform.visibleBottomCanonical),
+            )
+        }
         val destRect = RectF(
             transform.pageToViewX(0f),
             transform.pageToViewY(0f),
@@ -226,6 +251,9 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             for (symbol in symbols) {
                 symbolRenderer.draw(canvas, symbol)
             }
+            canvas.restore()
+        }
+        if (clipped) {
             canvas.restore()
         }
     }
@@ -362,7 +390,8 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     fun updateState(
         documentKey: String,
         readingMode: ReadingMode,
-        halfTurnActive: Boolean,
+        pagesPerView: Int,
+        halfTurnStep: Int,
         pageDimensions: List<PageDimensions>,
         singlePageIndex: Int,
         renderedPages: Map<Int, RenderedPage>,
@@ -371,9 +400,12 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         toolState: InkToolState,
         cropAxisLocked: Boolean,
     ) {
+        val safeCols = pagesPerView.coerceAtLeast(1)
         val docChanged = this.documentKey != documentKey
         val modeChanged = this.readingMode != readingMode
-        val halfTurnChanged = this.halfTurnActive != halfTurnActive
+        val columnsChanged = this.pagesPerView != safeCols
+        val effectiveStep = if (readingMode == ReadingMode.SINGLE_PAGE) halfTurnStep.coerceAtLeast(0) else 0
+        val halfTurnChanged = this.halfTurnStep != effectiveStep
         val singlePageChanged = readingMode == ReadingMode.SINGLE_PAGE && this.currentSinglePageIndex != singlePageIndex
 
         this.toolState = toolState
@@ -384,20 +416,37 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             this.symbolsByPage = symbolsByPage
         }
         this.cropAxisLocked = cropAxisLocked
-        this.halfTurnActive = halfTurnActive && readingMode == ReadingMode.SINGLE_PAGE
+        this.halfTurnStep = effectiveStep
 
         if (docChanged || this.pageDimensions != pageDimensions) {
             cancelActiveInk()
             scroller.forceFinished(true)
             this.documentKey = documentKey
             this.pageDimensions = pageDimensions
-            this.continuousSlots = CoordinateMapper.buildContinuousLayout(pageDimensions)
+            this.pagesPerView = safeCols
+            this.continuousSlots = CoordinateMapper.buildContinuousLayout(pageDimensions, columns = safeCols)
             this.currentSinglePageIndex = singlePageIndex
             this.zoomScale = 1f
             this.panX = 0f
             this.panY = 0f
             this.docScrollY = 0f
             this.lastReportedVisiblePage = -1
+        } else if (columnsChanged) {
+            cancelActiveInk()
+            scroller.forceFinished(true)
+            val anchorPage = if (this.readingMode == ReadingMode.CONTINUOUS) {
+                lastReportedVisiblePage.coerceIn(0, (pageDimensions.size - 1).coerceAtLeast(0))
+            } else {
+                singlePageIndex.coerceIn(0, (pageDimensions.size - 1).coerceAtLeast(0))
+            }
+            this.pagesPerView = safeCols
+            this.continuousSlots = CoordinateMapper.buildContinuousLayout(pageDimensions, columns = safeCols)
+            this.zoomScale = 1f
+            this.panX = 0f
+            this.panY = 0f
+            if (readingMode == ReadingMode.CONTINUOUS) {
+                scrollToPage(anchorPage)
+            }
         }
 
         if (modeChanged) {
@@ -532,9 +581,33 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             zoomScale = zoomScale,
         )
 
+    private fun computeVisibleSpreadTransforms(): List<Pair<VisibleSpreadPage, PageTransform>> {
+        if (pageDimensions.isEmpty()) return emptyList()
+        val visible = SpreadNavigation.visibleSpreadPages(
+            pageIndex = currentSinglePageIndex,
+            halfTurnStep = halfTurnStep,
+            columns = pagesPerView,
+            pageCount = pageDimensions.size,
+        )
+        val transforms = CoordinateMapper.computeSpreadPageTransforms(
+            pages = visible.map { it.pageIndex to pageDimensions[it.pageIndex] },
+            viewWidth = width.toFloat(),
+            viewHeight = height.toFloat(),
+            cropRectOf = ::effectiveCropRect,
+            zoomScale = zoomScale,
+            panX = panX,
+            panY = panY,
+        )
+        return visible.zip(transforms) { v, (_, tf) -> v to tf }
+    }
+
     private fun currentReferenceScale(): Float =
         if (readingMode == ReadingMode.SINGLE_PAGE) {
-            computeSinglePageTransform(currentSinglePageIndex).scale
+            if (pagesPerView == 1) {
+                computeSinglePageTransform(currentSinglePageIndex).scale
+            } else {
+                computeVisibleSpreadTransforms().firstOrNull()?.second?.scale ?: 1f
+            }
         } else {
             val slot = continuousSlots.firstOrNull() ?: return 1f
             computeContinuousTransform(slot).scale
@@ -542,37 +615,44 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
     private fun pageTransformFor(pageIndex: Int): PageTransform =
         if (readingMode == ReadingMode.SINGLE_PAGE) {
-            computeSinglePageTransform(pageIndex)
+            if (pagesPerView == 1) {
+                computeSinglePageTransform(pageIndex)
+            } else {
+                computeVisibleSpreadTransforms()
+                    .firstOrNull { it.first.pageIndex == pageIndex }
+                    ?.second
+                    ?: computeSinglePageTransform(pageIndex)
+            }
         } else {
             val slot = continuousSlots.getOrNull(pageIndex)
                 ?: ContinuousPageSlot(pageIndex, 0f, 1414f, 1414f)
             computeContinuousTransform(slot)
         }
 
-    private fun findPageAtViewY(viewY: Float): Int {
+    private fun findPageAt(viewX: Float, viewY: Float): Int {
         if (pageDimensions.isEmpty()) return 0
         val maxIdx = pageDimensions.lastIndex
         if (readingMode == ReadingMode.SINGLE_PAGE || continuousSlots.isEmpty()) {
             val safeSingleIdx = currentSinglePageIndex.coerceIn(0, maxIdx)
-            if (halfTurnActive && safeSingleIdx + 1 < pageDimensions.size && viewY < height * 0.5f) {
-                return safeSingleIdx + 1
+            if (pagesPerView == 1) {
+                if (halfTurnStep > 0 && safeSingleIdx + 1 < pageDimensions.size && viewY < height * 0.5f) {
+                    return safeSingleIdx + 1
+                }
+                return safeSingleIdx
             }
-            return safeSingleIdx
+            val spread = computeVisibleSpreadTransforms().map { it.first.pageIndex to it.second }
+            return CoordinateMapper.findHitPage(viewX, viewY, spread)?.first?.coerceIn(0, maxIdx) ?: safeSingleIdx
         }
-        var closestIdx = 0
-        var closestDist = Float.MAX_VALUE
+        val candidates = ArrayList<Pair<Int, PageTransform>>()
         for (slot in continuousSlots) {
             val t = computeContinuousTransform(slot)
             val top = t.pageToViewY(0f)
             val bottom = t.pageToViewY(slot.canonicalHeight)
-            if (viewY in top..bottom) return slot.pageIndex.coerceIn(0, maxIdx)
-            val dist = minOf(abs(viewY - top), abs(viewY - bottom))
-            if (dist < closestDist) {
-                closestDist = dist
-                closestIdx = slot.pageIndex
+            if (bottom >= -80f && top <= height + 80f) {
+                candidates.add(slot.pageIndex to t)
             }
         }
-        return closestIdx.coerceIn(0, maxIdx)
+        return CoordinateMapper.findHitPage(viewX, viewY, candidates)?.first?.coerceIn(0, maxIdx) ?: 0
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -619,7 +699,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                 parent?.requestDisallowInterceptTouchEvent(true)
                 requestUnbufferedDispatch(event)
 
-                val targetPage = findPageAtViewY(event.y)
+                val targetPage = findPageAt(event.x, event.y)
                 activeStrokePageIndex = targetPage
                 activeStrokeDocumentKey = documentKey
                 val viewToPage = pageTransformFor(targetPage).toViewToPageMatrix()
@@ -683,7 +763,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
     private fun handleEraseEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
-        val pageIdx = findPageAtViewY(event.y)
+        val pageIdx = findPageAt(event.x, event.y)
         val transform = pageTransformFor(pageIdx)
         val px = transform.viewToPageX(event.x)
         val py = transform.viewToPageY(event.y)
@@ -859,6 +939,14 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         dirtyErasedPages.clear()
         eraserCursorViewX = -1f
         eraserCursorViewY = -1f
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (readingMode == ReadingMode.CONTINUOUS && w > 0 && h > 0) {
+            docScrollY = docScrollY.coerceIn(minContinuousScroll(), maxContinuousScroll())
+            updateReportedVisiblePage()
+        }
     }
 
     override fun onDetachedFromWindow() {
