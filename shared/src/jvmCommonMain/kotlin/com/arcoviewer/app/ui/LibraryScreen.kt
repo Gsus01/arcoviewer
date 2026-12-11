@@ -7,6 +7,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -71,7 +72,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -161,15 +161,15 @@ fun LibraryScreen(
     var orderPopupOpen by remember { mutableStateOf(false) }
     var pendingDeleteDriveFolder by remember { mutableStateOf<PinnedFolderEntity?>(null) }
     var pendingDeleteLocalFolder by remember { mutableStateOf<LocalFolderEntity?>(null) }
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
-
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF141416))
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
+        val isCompact = maxWidth < 600.dp
+        Column(modifier = Modifier.fillMaxSize()) {
         LibraryTopBar(
             title = state.currentFolder?.name ?: "ArcoViewer",
             showBack = !state.isAtRoot,
@@ -307,6 +307,7 @@ fun LibraryScreen(
             },
             onDismiss = { pendingDeleteLocalFolder = null },
         )
+    }
     }
 }
 

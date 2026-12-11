@@ -4,14 +4,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-data class DesktopLocalBrowserItem(
-    val path: String,
-    val file: File,
-    val name: String,
-    val isFolder: Boolean,
-    val sizeBytes: Long,
-)
-
 /**
  * Resolves OS-conventional writable directories for ArcoViewer on Windows, macOS, and Linux.
  */
@@ -43,7 +35,7 @@ object DesktopLocalFolderBrowser {
     fun resolveFolderName(folder: File): String =
         folder.name.takeIf { it.isNotBlank() } ?: folder.absolutePath
 
-    suspend fun listChildren(folder: File): List<DesktopLocalBrowserItem> = withContext(Dispatchers.IO) {
+    suspend fun listChildren(folder: File): List<LocalBrowserItem> = withContext(Dispatchers.IO) {
         if (!folder.exists() || !folder.isDirectory) return@withContext emptyList()
         val entries = folder.listFiles() ?: return@withContext emptyList()
         entries
@@ -51,14 +43,14 @@ object DesktopLocalFolderBrowser {
                 !entry.isHidden && (entry.isDirectory || (entry.isFile && entry.name.endsWith(".pdf", ignoreCase = true)))
             }
             .map { entry ->
-                DesktopLocalBrowserItem(
-                    path = entry.absolutePath,
-                    file = entry,
+                LocalBrowserItem(
+                    documentId = entry.absolutePath,
+                    pathOrUri = entry.absolutePath,
                     name = entry.name,
                     isFolder = entry.isDirectory,
                     sizeBytes = if (entry.isFile) entry.length() else 0L,
                 )
             }
-            .sortedWith(compareBy<DesktopLocalBrowserItem>({ !it.isFolder }, { it.name.lowercase() }))
+            .sortedWith(compareBy<LocalBrowserItem>({ !it.isFolder }, { it.name.lowercase() }))
     }
 }

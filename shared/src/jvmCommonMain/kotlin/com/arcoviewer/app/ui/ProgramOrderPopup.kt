@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,12 +92,13 @@ fun ProgramOrderPopup(
         }
     }
 
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
+        BoxWithConstraints {
+            val isCompact = maxWidth < 600.dp
+            Surface(
             shape = RoundedCornerShape(24.dp),
             color = Color(0xF718181B),
             tonalElevation = 10.dp,
@@ -230,6 +231,7 @@ fun ProgramOrderPopup(
                     }
                 }
             }
+        }
         }
     }
 }

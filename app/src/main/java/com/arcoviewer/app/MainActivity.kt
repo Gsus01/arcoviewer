@@ -17,6 +17,8 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -50,10 +52,12 @@ import com.arcoviewer.app.music.SymbolCategory
 import com.arcoviewer.app.pdf.AndroidPdfAnnotationBackend
 import com.arcoviewer.app.pdf.PdfDocumentController
 import com.arcoviewer.app.pdf.ReadingMode
+import com.arcoviewer.app.pdf.RenderedPage
 import com.arcoviewer.app.storage.LocalBrowserItem
 import com.arcoviewer.app.storage.LocalFolderBrowser
 import com.arcoviewer.app.storage.ScoreOrderManager
 import com.arcoviewer.app.storage.StrokeStore
+import com.arcoviewer.app.storage.uri
 import com.arcoviewer.app.ui.DriveSyncStatus
 import com.arcoviewer.app.ui.FolderCrumb
 import com.arcoviewer.app.ui.LibraryScreen
@@ -129,7 +133,15 @@ class MainActivity : ComponentActivity() {
 
     private var activeScreen by mutableStateOf(AppScreen.LIBRARY)
     private var uiState by mutableStateOf(ScoreViewerUiState())
+    private var androidRenderedPages by mutableStateOf<Map<Int, RenderedPage>>(emptyMap())
+    private var androidStrokesByPage by mutableStateOf<Map<Int, List<Stroke>>>(emptyMap())
     private var libraryState by mutableStateOf(LibraryUiState())
+
+    private fun hasCurrentPageAnnotations(
+        pageIndex: Int = uiState.pageIndex,
+        strokes: Map<Int, List<Stroke>> = androidStrokesByPage,
+        symbols: Map<Int, List<MusicSymbolAnnotation>> = uiState.symbolsByPage,
+    ): Boolean = strokes[pageIndex].orEmpty().isNotEmpty() || symbols[pageIndex].orEmpty().isNotEmpty()
 
     private val openPdfLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -355,31 +367,72 @@ class MainActivity : ComponentActivity() {
                     }
 
                     AppScreen.VIEWER -> ScoreViewerScreen(
-                        state = uiState,
-                        onViewCreated = { annotationViewRef = it },
+                        state = uiState.copy(hasCurrentPageAnnotations = hasCurrentPageAnnotations()),
+                        scoreCanvas = { modifier, onDismissPopovers ->
+                            AndroidView(
+                                modifier = modifier,
+                                factory = { ctx ->
+                                    ScoreAnnotationView(ctx).apply {
+                                        tag = 0
+                                        annotationViewRef = this
+                                    }
+                                },
+                                update = { view ->
+                                    view.onAnnotationsCommitted = { pageIdx, strokes, symbols, added ->
+                                        commitAnnotations(pageIdx, strokes, symbols, added)
+                                    }
+                                    view.onPreviousPage = { stepSinglePage(-1) }
+                                    view.onNextPage = { stepSinglePage(+1) }
+                                    view.onVisiblePageChanged = { visibleIdx ->
+                                        if (uiState.pageIndex != visibleIdx) {
+                                            uiState = uiState.copy(pageIndex = visibleIdx)
+                                            ensurePageLoaded(visibleIdx)
+                                            ensurePageLoaded(visibleIdx + 1)
+                                            ensurePageLoaded(visibleIdx - 1)
+                                        }
+                                    }
+                                    view.onRequestPage = { ensurePageLoaded(it) }
+                                    view.onManualViewportAdjusted = {
+                                        if (uiState.cropFitted) {
+                                            uiState = uiState.copy(cropFitted = false)
+                                        }
+                                    }
+                                    view.onToggleToolbar = {
+                                        onDismissPopovers()
+                                        uiState = uiState.copy(toolbarVisible = !uiState.toolbarVisible)
+                                    }
+                                    view.updateState(
+                                        documentKey = uiState.documentId,
+                                        readingMode = uiState.readingMode,
+                                        halfTurnActive = uiState.halfTurnActive,
+                                        pageDimensions = uiState.pageDimensions,
+                                        singlePageIndex = uiState.pageIndex,
+                                        renderedPages = androidRenderedPages,
+                                        strokesByPage = androidStrokesByPage,
+                                        symbolsByPage = uiState.symbolsByPage,
+                                        toolState = uiState.toolState,
+                                        cropAxisLocked = uiState.cropFitted,
+                                    )
+                                    val appliedSeq = (view.tag as? Int) ?: 0
+                                    if (appliedSeq != uiState.cropCommandSeq) {
+                                        view.tag = uiState.cropCommandSeq
+                                        view.applyCropFit(uiState.cropCommandValue)
+                                    }
+                                },
+                            )
+                        },
                         onOpenLibrary = {
                             flushPendingRecognitionNow()
                             flushPendingDriveSyncIfNeeded()
                             activeScreen = AppScreen.LIBRARY
                         },
                         onOpenPdf = { openPdfLauncher.launch(arrayOf("application/pdf")) },
-                        onPreviousPage = { stepSinglePage(-1) },
-                        onNextPage = { stepSinglePage(+1) },
                         onPreviousScore = { stepProgramScore(-1) },
                         onNextScore = { stepProgramScore(+1) },
                         onSelectProgramScore = { entry -> openFromActiveProgram(entry) },
                         onCommitProgramOrder = { orderedIds ->
                             activeProgram?.let { prog -> saveFolderOrder(prog.folderKey, orderedIds) }
                         },
-                        onVisiblePageChanged = { visibleIdx ->
-                            if (uiState.pageIndex != visibleIdx) {
-                                uiState = uiState.copy(pageIndex = visibleIdx)
-                                ensurePageLoaded(visibleIdx)
-                                ensurePageLoaded(visibleIdx + 1)
-                                ensurePageLoaded(visibleIdx - 1)
-                            }
-                        },
-                        onRequestPage = { ensurePageLoaded(it) },
                         onToggleToolbar = { uiState = uiState.copy(toolbarVisible = !uiState.toolbarVisible) },
                         onToggleAutoCrop = {
                             val nextCrop = !uiState.cropFitted
@@ -394,11 +447,6 @@ class MainActivity : ComponentActivity() {
                                 syncDriveFileNow(fileId, interactiveAuth = true)
                             }
                         },
-                        onManualViewportAdjusted = {
-                            if (uiState.cropFitted) {
-                                uiState = uiState.copy(cropFitted = false)
-                            }
-                        },
                         onOpenSettings = { uiState = uiState.copy(settingsOpen = true) },
                         onCloseSettings = { uiState = uiState.copy(settingsOpen = false) },
                         onReadingModeChange = { mode -> changeReadingMode(mode) },
@@ -406,9 +454,6 @@ class MainActivity : ComponentActivity() {
                         onToggleAutoRecognize = { toggleAutoRecognize() },
                         onToggleSymbolCategory = { category -> toggleSymbolCategory(category) },
                         onToolStateChange = { uiState = uiState.copy(toolState = it) },
-                        onAnnotationsCommitted = { pageIdx, strokes, symbols, added ->
-                            commitAnnotations(pageIdx, strokes, symbols, added)
-                        },
                         onUndo = { applyUndo() },
                         onRedo = { applyRedo() },
                         onClearCurrentPage = {
@@ -1087,8 +1132,8 @@ class MainActivity : ComponentActivity() {
                 val allStrokes = strokeStore.loadAllPages("drive_$fileId")
                 val allSymbols = strokeStore.loadAllPageSymbols("drive_$fileId")
                 if (uiState.driveFileId == fileId && (allStrokes.isNotEmpty() || allSymbols.isNotEmpty())) {
+                    androidStrokesByPage = androidStrokesByPage + allStrokes
                     uiState = uiState.copy(
-                        strokesByPage = uiState.strokesByPage + allStrokes,
                         symbolsByPage = uiState.symbolsByPage + allSymbols,
                         driveSyncStatus = DriveSyncStatus.SYNCED,
                         driveSyncMessage = if (isEditable) "Anotaciones sincronizadas" else "Anotaciones privadas restauradas",
@@ -1237,11 +1282,11 @@ class MainActivity : ComponentActivity() {
         controller?.close()
         controller = reopened
         val clampedPage = uiState.pageIndex.coerceIn(0, (reopened.pageCount - 1).coerceAtLeast(0))
+        androidRenderedPages = emptyMap()
         uiState = uiState.copy(
             pageIndex = clampedPage,
             pageCount = reopened.pageCount,
             pageDimensions = reopened.pageDimensions,
-            renderedPages = emptyMap(),
         )
         ensurePageLoaded(clampedPage)
         ensurePageLoaded(clampedPage + 1)
@@ -1400,6 +1445,8 @@ class MainActivity : ComponentActivity() {
         controller = newController
 
         val prog = if (programEntryId != null) activeProgram else null
+        androidRenderedPages = emptyMap()
+        androidStrokesByPage = emptyMap()
         uiState = uiState.copy(
             documentId = newController.documentId,
             title = cleanPdfTitle(newController.title),
@@ -1414,8 +1461,6 @@ class MainActivity : ComponentActivity() {
             halfTurnActive = false,
             pageCount = newController.pageCount,
             pageDimensions = newController.pageDimensions,
-            renderedPages = emptyMap(),
-            strokesByPage = emptyMap(),
             symbolsByPage = emptyMap(),
             canUndo = false,
             canRedo = false,
@@ -1453,7 +1498,7 @@ class MainActivity : ComponentActivity() {
     private fun goToPage(target: Int) {
         val doc = controller ?: return
         val clamped = target.coerceIn(0, (doc.pageCount - 1).coerceAtLeast(0))
-        if (clamped == uiState.pageIndex && !uiState.halfTurnActive && uiState.renderedPages[clamped] != null) return
+        if (clamped == uiState.pageIndex && !uiState.halfTurnActive && androidRenderedPages[clamped] != null) return
         uiState = uiState.copy(pageIndex = clamped, halfTurnActive = false)
         ensurePageLoaded(clamped)
         ensurePageLoaded(clamped + 1)
@@ -1463,8 +1508,8 @@ class MainActivity : ComponentActivity() {
     private fun ensurePageLoaded(pageIndex: Int) {
         val doc = controller ?: return
         if (pageIndex !in 0 until doc.pageCount) return
-        val hasBitmap = uiState.renderedPages.containsKey(pageIndex)
-        val hasStrokes = uiState.strokesByPage.containsKey(pageIndex)
+        val hasBitmap = androidRenderedPages.containsKey(pageIndex)
+        val hasStrokes = androidStrokesByPage.containsKey(pageIndex)
         val hasSymbols = uiState.symbolsByPage.containsKey(pageIndex)
         if (hasBitmap && hasStrokes && hasSymbols) return
         val docId = doc.documentId
@@ -1474,9 +1519,9 @@ class MainActivity : ComponentActivity() {
         val job = lifecycleScope.launch {
             try {
                 val targetWidth = resources.displayMetrics.widthPixels.coerceAtLeast(1200)
-                val rendered = if (hasBitmap) uiState.renderedPages[pageIndex] else doc.renderPage(pageIndex, targetWidth)
+                val rendered = if (hasBitmap) androidRenderedPages[pageIndex] else doc.renderPage(pageIndex, targetWidth)
                 val strokes = if (hasStrokes) {
-                    uiState.strokesByPage[pageIndex].orEmpty()
+                    androidStrokesByPage[pageIndex].orEmpty()
                 } else {
                     strokeStore.loadPage(docId, pageIndex)
                 }
@@ -1489,23 +1534,23 @@ class MainActivity : ComponentActivity() {
                 if (controller !== doc) return@launch
 
                 val updatedPages = if (rendered != null) {
-                    prunePageCache(uiState.renderedPages + (pageIndex to rendered), uiState.pageIndex)
+                    prunePageCache(androidRenderedPages + (pageIndex to rendered), uiState.pageIndex)
                 } else {
-                    uiState.renderedPages
+                    androidRenderedPages
                 }
-                val updatedStrokes = if (!uiState.strokesByPage.containsKey(pageIndex)) {
-                    uiState.strokesByPage + (pageIndex to strokes)
+                val updatedStrokes = if (!androidStrokesByPage.containsKey(pageIndex)) {
+                    androidStrokesByPage + (pageIndex to strokes)
                 } else {
-                    uiState.strokesByPage
+                    androidStrokesByPage
                 }
                 val updatedSymbols = if (!uiState.symbolsByPage.containsKey(pageIndex)) {
                     uiState.symbolsByPage + (pageIndex to symbols)
                 } else {
                     uiState.symbolsByPage
                 }
+                androidRenderedPages = updatedPages
+                androidStrokesByPage = updatedStrokes
                 uiState = uiState.copy(
-                    renderedPages = updatedPages,
-                    strokesByPage = updatedStrokes,
                     symbolsByPage = updatedSymbols,
                 )
             } finally {
@@ -1534,13 +1579,13 @@ class MainActivity : ComponentActivity() {
         newlyAddedStrokes: List<Stroke>,
     ) {
         val prev = PageAnnotations(
-            strokes = uiState.strokesByPage[pageIndex].orEmpty(),
+            strokes = androidStrokesByPage[pageIndex].orEmpty(),
             symbols = uiState.symbolsByPage[pageIndex].orEmpty(),
         )
         val next = PageAnnotations(strokes = newStrokes, symbols = newSymbols)
         history.record(pageIndex, prev, next)
+        androidStrokesByPage = androidStrokesByPage + (pageIndex to newStrokes)
         uiState = uiState.copy(
-            strokesByPage = uiState.strokesByPage + (pageIndex to newStrokes),
             symbolsByPage = uiState.symbolsByPage + (pageIndex to newSymbols),
             canUndo = history.canUndo,
             canRedo = history.canRedo,
@@ -1631,7 +1676,7 @@ class MainActivity : ComponentActivity() {
             ) ?: return@launch
 
             if (controller?.documentId != group.documentId) return@launch
-            val currentStrokes = uiState.strokesByPage[group.pageIndex].orEmpty()
+            val currentStrokes = androidStrokesByPage[group.pageIndex].orEmpty()
             // Only swap if every stroke in the group is still present (not undone or erased).
             val allStillPresent = group.strokes.all { target -> currentStrokes.any { it === target } }
             if (!allStillPresent) return@launch
@@ -1652,8 +1697,8 @@ class MainActivity : ComponentActivity() {
     private fun applyUndo() {
         cancelPendingRecognition()
         val edit = history.undo() ?: return
+        androidStrokesByPage = androidStrokesByPage + (edit.pageIndex to edit.before.strokes)
         uiState = uiState.copy(
-            strokesByPage = uiState.strokesByPage + (edit.pageIndex to edit.before.strokes),
             symbolsByPage = uiState.symbolsByPage + (edit.pageIndex to edit.before.symbols),
             canUndo = history.canUndo,
             canRedo = history.canRedo,
@@ -1664,8 +1709,8 @@ class MainActivity : ComponentActivity() {
     private fun applyRedo() {
         cancelPendingRecognition()
         val edit = history.redo() ?: return
+        androidStrokesByPage = androidStrokesByPage + (edit.pageIndex to edit.after.strokes)
         uiState = uiState.copy(
-            strokesByPage = uiState.strokesByPage + (edit.pageIndex to edit.after.strokes),
             symbolsByPage = uiState.symbolsByPage + (edit.pageIndex to edit.after.symbols),
             canUndo = history.canUndo,
             canRedo = history.canRedo,

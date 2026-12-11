@@ -22,7 +22,6 @@ val hostNormalizedArch: String = when {
 dependencies {
     implementation(project(":shared"))
     implementation(libs.cmp.material3)
-    implementation(libs.cmp.material.icons.extended)
 
     when (desktopArch) {
         "arm64", "windows-arm64", "windows_arm64" -> implementation(libs.cmp.desktop.windows.arm64)

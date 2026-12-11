@@ -6,13 +6,8 @@ import android.provider.DocumentsContract
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-data class LocalBrowserItem(
-    val documentId: String,
-    val uri: Uri,
-    val name: String,
-    val isFolder: Boolean,
-    val sizeBytes: Long,
-)
+val LocalBrowserItem.uri: Uri
+    get() = Uri.parse(pathOrUri)
 
 /**
  * Fast, dependency-free SAF folder browser using DocumentsContract directly.
@@ -69,7 +64,7 @@ object LocalFolderBrowser {
                 results.add(
                     LocalBrowserItem(
                         documentId = docId,
-                        uri = docUri,
+                        pathOrUri = docUri.toString(),
                         name = name,
                         isFolder = isFolder,
                         sizeBytes = size,

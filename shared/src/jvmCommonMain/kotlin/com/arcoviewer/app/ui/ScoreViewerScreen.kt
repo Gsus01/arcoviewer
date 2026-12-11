@@ -1,6 +1,5 @@
 package com.arcoviewer.app.ui
 
-import android.graphics.Color as AndroidColor
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -77,20 +77,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.ink.strokes.Stroke
 import com.arcoviewer.app.ink.InkTool
 import com.arcoviewer.app.ink.InkToolState
-import com.arcoviewer.app.ink.ScoreAnnotationView
 import com.arcoviewer.app.music.MusicSymbolAnnotation
 import com.arcoviewer.app.music.SymbolCategory
 import com.arcoviewer.app.pdf.PageDimensions
 import com.arcoviewer.app.pdf.ReadingMode
-import com.arcoviewer.app.pdf.RenderedPage
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 enum class DriveSyncStatus {
     IDLE,
@@ -113,9 +112,8 @@ data class ScoreViewerUiState(
     val pageIndex: Int = 0,
     val pageCount: Int = 0,
     val pageDimensions: List<PageDimensions> = emptyList(),
-    val renderedPages: Map<Int, RenderedPage> = emptyMap(),
-    val strokesByPage: Map<Int, List<Stroke>> = emptyMap(),
     val symbolsByPage: Map<Int, List<MusicSymbolAnnotation>> = emptyMap(),
+    val hasCurrentPageAnnotations: Boolean = false,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val readingMode: ReadingMode = ReadingMode.CONTINUOUS,
@@ -141,21 +139,16 @@ private enum class ActivePopover {
 @Composable
 fun ScoreViewerScreen(
     state: ScoreViewerUiState,
-    onViewCreated: (ScoreAnnotationView) -> Unit,
+    scoreCanvas: @Composable (Modifier, onDismissPopovers: () -> Unit) -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenPdf: () -> Unit,
-    onPreviousPage: () -> Unit,
-    onNextPage: () -> Unit,
     onPreviousScore: () -> Unit,
     onNextScore: () -> Unit,
     onSelectProgramScore: (ProgramScoreEntry) -> Unit,
     onCommitProgramOrder: (List<String>) -> Unit,
-    onVisiblePageChanged: (Int) -> Unit,
-    onRequestPage: (Int) -> Unit,
     onToggleToolbar: () -> Unit,
     onToggleAutoCrop: () -> Unit,
     onSyncDriveNow: () -> Unit,
-    onManualViewportAdjusted: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
     onReadingModeChange: (ReadingMode) -> Unit,
@@ -163,68 +156,31 @@ fun ScoreViewerScreen(
     onToggleAutoRecognize: () -> Unit,
     onToggleSymbolCategory: (SymbolCategory) -> Unit,
     onToolStateChange: (InkToolState) -> Unit,
-    onAnnotationsCommitted: (Int, List<Stroke>, List<MusicSymbolAnnotation>, List<Stroke>) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onClearCurrentPage: () -> Unit,
 ) {
     var activePopover by remember { mutableStateOf(ActivePopover.NONE) }
     var programPopupOpen by remember { mutableStateOf(false) }
-    val isCompact = LocalConfiguration.current.screenWidthDp < 600
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF141416)),
     ) {
+        val isCompact = maxWidth < 600.dp
         if (state.pageCount == 0) {
             EmptyScoreState(
                 errorMessage = state.errorMessage,
                 onOpenLibrary = onOpenLibrary,
                 onOpenPdf = onOpenPdf,
             )
-            return
+            return@BoxWithConstraints
         }
 
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            factory = { ctx ->
-                ScoreAnnotationView(ctx).apply {
-                    tag = 0
-                    onViewCreated(this)
-                }
-            },
-            update = { view ->
-                view.onAnnotationsCommitted = onAnnotationsCommitted
-                view.onPreviousPage = onPreviousPage
-                view.onNextPage = onNextPage
-                view.onVisiblePageChanged = onVisiblePageChanged
-                view.onRequestPage = onRequestPage
-                view.onManualViewportAdjusted = onManualViewportAdjusted
-                view.onToggleToolbar = {
-                    activePopover = ActivePopover.NONE
-                    onToggleToolbar()
-                }
-                view.updateState(
-                    documentKey = state.documentId,
-                    readingMode = state.readingMode,
-                    halfTurnActive = state.halfTurnActive,
-                    pageDimensions = state.pageDimensions,
-                    singlePageIndex = state.pageIndex,
-                    renderedPages = state.renderedPages,
-                    strokesByPage = state.strokesByPage,
-                    symbolsByPage = state.symbolsByPage,
-                    toolState = state.toolState,
-                    cropAxisLocked = state.cropFitted,
-                )
-
-                val appliedSeq = (view.tag as? Int) ?: 0
-                if (appliedSeq != state.cropCommandSeq) {
-                    view.tag = state.cropCommandSeq
-                    view.applyCropFit(state.cropCommandValue)
-                }
-            },
-        )
+        scoreCanvas(Modifier.fillMaxSize()) {
+            activePopover = ActivePopover.NONE
+        }
 
         // Subtle page counter always visible in bottom-right corner.
         Surface(
@@ -311,8 +267,6 @@ fun ScoreViewerScreen(
                     end = if (isCompact) 10.dp else 16.dp,
                 ),
         ) {
-            val currentPageStrokes = state.strokesByPage[state.pageIndex].orEmpty()
-            val currentPageSymbols = state.symbolsByPage[state.pageIndex].orEmpty()
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 AnimatedVisibility(visible = activePopover == ActivePopover.COLOR) {
                     ColorPickerPopover(
@@ -362,7 +316,7 @@ fun ScoreViewerScreen(
                     autoRecognizeEnabled = state.autoRecognizeEnabled,
                     canUndo = state.canUndo,
                     canRedo = state.canRedo,
-                    hasAnnotations = currentPageStrokes.isNotEmpty() || currentPageSymbols.isNotEmpty(),
+                    hasAnnotations = state.hasCurrentPageAnnotations,
                     activePopover = activePopover,
                     isCompact = isCompact,
                     onToolStateChange = { updated ->
@@ -1336,7 +1290,7 @@ private fun ColorPickerPopover(
     onClose: () -> Unit,
 ) {
     val initialHsv = remember(currentOpaqueArgb) {
-        FloatArray(3).also { AndroidColor.colorToHSV(currentOpaqueArgb, it) }
+        argbToHsv(currentOpaqueArgb)
     }
     var hue by remember(currentOpaqueArgb) { mutableFloatStateOf(initialHsv[0]) }
     var saturation by remember(currentOpaqueArgb) { mutableFloatStateOf(initialHsv[1].coerceAtLeast(0.15f)) }
@@ -1423,7 +1377,7 @@ private fun ColorPickerPopover(
                     hue = it
                     val effectiveSat = if (saturation < 0.25f) 0.85f else saturation
                     saturation = effectiveSat
-                    onColorSelected(AndroidColor.HSVToColor(floatArrayOf(hue, effectiveSat, brightness)))
+                    onColorSelected(hsvToArgb(hue, effectiveSat, brightness))
                 },
                 valueRange = 0f..360f,
                 modifier = Modifier.height(26.dp),
@@ -1433,7 +1387,7 @@ private fun ColorPickerPopover(
                 value = brightness,
                 onValueChange = {
                     brightness = it
-                    onColorSelected(AndroidColor.HSVToColor(floatArrayOf(hue, saturation, brightness)))
+                    onColorSelected(hsvToArgb(hue, saturation, brightness))
                 },
                 valueRange = 0.08f..1f,
                 modifier = Modifier.height(26.dp),
@@ -1499,4 +1453,42 @@ private fun ToolbarDivider() {
             .size(width = 1.dp, height = 28.dp)
             .background(Color(0xFF3F3F46)),
     )
+}
+
+internal fun argbToHsv(argb: Int): FloatArray {
+    val r = ((argb ushr 16) and 0xFF) / 255f
+    val g = ((argb ushr 8) and 0xFF) / 255f
+    val b = (argb and 0xFF) / 255f
+    val maxC = max(r, max(g, b))
+    val minC = min(r, min(g, b))
+    val delta = maxC - minC
+    val h = when {
+        delta < 1e-5f -> 0f
+        maxC == r -> 60f * (((g - b) / delta) % 6f)
+        maxC == g -> 60f * (((b - r) / delta) + 2f)
+        else -> 60f * (((r - g) / delta) + 4f)
+    }.let { if (it < 0f) it + 360f else it }
+    val s = if (maxC < 1e-5f) 0f else delta / maxC
+    return floatArrayOf(h, s, maxC)
+}
+
+internal fun hsvToArgb(hue: Float, sat: Float, value: Float): Int {
+    val h = ((hue % 360f) + 360f) % 360f
+    val s = sat.coerceIn(0f, 1f)
+    val v = value.coerceIn(0f, 1f)
+    val c = v * s
+    val x = c * (1f - abs((h / 60f) % 2f - 1f))
+    val m = v - c
+    val (rf, gf, bf) = when {
+        h < 60f -> Triple(c, x, 0f)
+        h < 120f -> Triple(x, c, 0f)
+        h < 180f -> Triple(0f, c, x)
+        h < 240f -> Triple(0f, x, c)
+        h < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    val r = ((rf + m) * 255f).roundToInt().coerceIn(0, 255)
+    val g = ((gf + m) * 255f).roundToInt().coerceIn(0, 255)
+    val b = ((bf + m) * 255f).roundToInt().coerceIn(0, 255)
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
 }

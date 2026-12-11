@@ -81,7 +81,6 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons.extended)
 
     implementation(libs.androidx.ink.authoring)
     implementation(libs.androidx.ink.brush)
@@ -91,9 +90,7 @@ dependencies {
     implementation(libs.androidx.ink.strokes)
     implementation(libs.androidx.input.motionprediction)
 
-    implementation(libs.okhttp)
     implementation(libs.play.services.auth)
-    implementation(libs.reorderable)
     implementation(libs.pdfbox.android)
     implementation(libs.androidx.work.runtime)
     implementation(libs.litert)
