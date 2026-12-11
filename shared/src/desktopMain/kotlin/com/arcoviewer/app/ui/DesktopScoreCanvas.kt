@@ -49,6 +49,7 @@ import com.arcoviewer.app.pdf.CropRect
 import com.arcoviewer.app.pdf.DesktopRenderedPage
 import com.arcoviewer.app.pdf.PageDimensions
 import com.arcoviewer.app.pdf.PageTransform
+import com.arcoviewer.app.pdf.PagesPerView
 import com.arcoviewer.app.pdf.ReadingMode
 import com.arcoviewer.app.pdf.SpreadNavigation
 import com.arcoviewer.app.pdf.VisibleSpreadPage
@@ -138,6 +139,7 @@ fun DesktopScoreCanvas(
     modifier: Modifier = Modifier,
     documentKey: String,
     readingMode: ReadingMode,
+    pagesPerViewMode: PagesPerView = PagesPerView.AUTO,
     pagesPerView: Int = 1,
     halfTurnStep: Int,
     pageDimensions: List<PageDimensions>,
@@ -154,6 +156,7 @@ fun DesktopScoreCanvas(
     onPreviousPage: () -> Unit,
     onNextPage: () -> Unit,
     onVisiblePageChanged: (Int) -> Unit,
+    onAutoColumnsChanged: (Int) -> Unit = {},
     onRequestPage: (Int) -> Unit,
     onToggleToolbar: () -> Unit,
     onManualViewportAdjusted: () -> Unit,
@@ -164,6 +167,8 @@ fun DesktopScoreCanvas(
     var panY by remember(documentKey) { mutableFloatStateOf(0f) }
     var docScrollY by remember(documentKey) { mutableFloatStateOf(0f) }
     var layoutUsesCrop by remember(documentKey) { mutableStateOf(false) }
+    // Latched once when Margin Crop is turned on so scrolling past cover/sparse pages never oscillates columns/scale.
+    var latchedContinuousCrop by remember(documentKey) { mutableStateOf<CropRect?>(null) }
 
     var activeStrokePoints by remember(documentKey) { mutableStateOf<List<ArcoStrokePoint>>(emptyList()) }
     var activeStrokeStyle by remember(documentKey) { mutableStateOf<LiveStrokeStyle?>(null) }
@@ -179,15 +184,44 @@ fun DesktopScoreCanvas(
     }
 
     val safeCols = pagesPerView.coerceAtLeast(1)
-    val continuousSlots = remember(pageDimensions, safeCols) {
-        CoordinateMapper.buildContinuousLayout(pageDimensions, columns = safeCols)
+    val fixedCols = pagesPerViewMode.fixedCount?.coerceIn(1, pageDimensions.size.coerceAtLeast(1)) ?: safeCols
+    val isAutoContinuous = readingMode == ReadingMode.CONTINUOUS && pagesPerViewMode == PagesPerView.AUTO
+    val refCanonicalHeight = remember(pageDimensions) {
+        pageDimensions.firstOrNull()?.canonicalHeight ?: (CoordinateMapper.CANONICAL_PAGE_WIDTH * 1.414f)
+    }
+    if (layoutUsesCrop && latchedContinuousCrop == null) {
+        val candidate = renderedPages[singlePageIndex]?.cropRect ?: renderedPages.values.firstOrNull()?.cropRect
+        if (candidate != null) {
+            latchedContinuousCrop = candidate
+        }
+    }
+    val stableContinuousCrop = if (layoutUsesCrop) (latchedContinuousCrop ?: CropRect.FULL) else CropRect.FULL
+    val activeContinuousCols = if (isAutoContinuous && viewSize.width > 0 && viewSize.height > 0) {
+        CoordinateMapper.computeAutoContinuousColumns(
+            viewWidth = viewSize.width.toFloat(),
+            viewHeight = viewSize.height.toFloat(),
+            cropRect = stableContinuousCrop,
+            zoomScale = zoomScale,
+            pageCount = pageDimensions.size,
+            referenceCanonicalHeight = refCanonicalHeight,
+        )
+    } else {
+        fixedCols
+    }
+    val continuousSlots = remember(pageDimensions, activeContinuousCols) {
+        CoordinateMapper.buildContinuousLayout(pageDimensions, columns = activeContinuousCols)
     }
 
     val latestReadingMode by rememberUpdatedState(readingMode)
+    val latestPagesPerViewMode by rememberUpdatedState(pagesPerViewMode)
     val latestPagesPerView by rememberUpdatedState(safeCols)
+    val latestFixedCols by rememberUpdatedState(fixedCols)
+    val latestActiveContinuousCols by rememberUpdatedState(activeContinuousCols)
+    val latestStableContinuousCrop by rememberUpdatedState(stableContinuousCrop)
     val latestHalfTurnStep by rememberUpdatedState(halfTurnStep)
     val latestSinglePage by rememberUpdatedState(singlePageIndex)
     val latestPageDims by rememberUpdatedState(pageDimensions)
+    val latestRefHeight by rememberUpdatedState(refCanonicalHeight)
     val latestSlots by rememberUpdatedState(continuousSlots)
     val latestRendered by rememberUpdatedState(renderedPages)
     val latestStrokes by rememberUpdatedState(strokesByPage)
@@ -197,17 +231,14 @@ fun DesktopScoreCanvas(
     val latestOnPrev by rememberUpdatedState(onPreviousPage)
     val latestOnNext by rememberUpdatedState(onNextPage)
     val latestOnVisible by rememberUpdatedState(onVisiblePageChanged)
+    val latestOnAutoColsChanged by rememberUpdatedState(onAutoColumnsChanged)
     val latestOnRequest by rememberUpdatedState(onRequestPage)
     val latestOnToggleToolbar by rememberUpdatedState(onToggleToolbar)
     val latestOnManualAdjust by rememberUpdatedState(onManualViewportAdjusted)
 
-    // Apply explicit margin-crop commands from toolbar.
-    LaunchedEffect(cropCommandSeq, documentKey) {
-        if (cropCommandSeq > 0) {
-            layoutUsesCrop = cropCommandValue
-            zoomScale = 1f
-            panX = 0f
-            panY = 0f
+    LaunchedEffect(isAutoContinuous, activeContinuousCols) {
+        if (isAutoContinuous) {
+            latestOnAutoColsChanged(activeContinuousCols)
         }
     }
 
@@ -219,41 +250,72 @@ fun DesktopScoreCanvas(
         }
     }
 
-    fun clampContinuousScroll(rawY: Float): Float {
-        val slots = latestSlots
-        if (slots.isEmpty() || viewSize.width <= 0 || viewSize.height <= 0) return 0f
-        val crop = effectiveCrop(latestRendered, latestSinglePage, layoutUsesCrop)
-        val minY = CoordinateMapper.minContinuousScrollY(viewSize.height.toFloat())
-        val maxY = CoordinateMapper.maxContinuousScrollY(
-            slots = slots,
-            viewWidth = viewSize.width.toFloat(),
-            viewHeight = viewSize.height.toFloat(),
+    fun explicitContinuousScale(
+        crop: CropRect,
+        zoom: Float = zoomScale,
+        size: IntSize = viewSize,
+        isAuto: Boolean = latestReadingMode == ReadingMode.CONTINUOUS && latestPagesPerViewMode == PagesPerView.AUTO,
+    ): Float? {
+        if (!isAuto || size.width <= 0 || size.height <= 0) return null
+        return CoordinateMapper.computeAutoContinuousScale(
+            viewWidth = size.width.toFloat(),
+            viewHeight = size.height.toFloat(),
             cropRect = crop,
-            zoomScale = zoomScale,
+            zoomScale = zoom,
+            referenceCanonicalHeight = latestRefHeight,
+        )
+    }
+
+    fun clampContinuousScroll(
+        rawY: Float,
+        slotsOverride: List<com.arcoviewer.app.pdf.ContinuousPageSlot> = latestSlots,
+        zoomOverride: Float = zoomScale,
+        cropOverride: CropRect = latestStableContinuousCrop,
+        sizeOverride: IntSize = viewSize,
+        scaleOverride: Float? = explicitContinuousScale(cropOverride, zoomOverride, sizeOverride),
+    ): Float {
+        if (slotsOverride.isEmpty() || sizeOverride.width <= 0 || sizeOverride.height <= 0) return 0f
+        val minY = CoordinateMapper.minContinuousScrollY(sizeOverride.height.toFloat())
+        val maxY = CoordinateMapper.maxContinuousScrollY(
+            slots = slotsOverride,
+            viewWidth = sizeOverride.width.toFloat(),
+            viewHeight = sizeOverride.height.toFloat(),
+            cropRect = cropOverride,
+            zoomScale = zoomOverride,
+            explicitScale = scaleOverride,
         )
         return rawY.coerceIn(minY, maxY)
     }
 
-    fun reportVisibleContinuousPage(scrollY: Float) {
-        val slots = latestSlots
-        if (slots.isEmpty() || viewSize.width <= 0 || viewSize.height <= 0) return
-        val crop = effectiveCrop(latestRendered, latestSinglePage, layoutUsesCrop)
-        val centerY = viewSize.height * 0.5f
+    fun reportVisibleContinuousPage(
+        scrollY: Float,
+        slotsOverride: List<com.arcoviewer.app.pdf.ContinuousPageSlot> = latestSlots,
+        zoomOverride: Float = zoomScale,
+        cropOverride: CropRect = latestStableContinuousCrop,
+        sizeOverride: IntSize = viewSize,
+        scaleOverride: Float? = explicitContinuousScale(cropOverride, zoomOverride, sizeOverride),
+    ) {
+        if (slotsOverride.isEmpty() || sizeOverride.width <= 0 || sizeOverride.height <= 0) return
+        val centerY = sizeOverride.height * 0.5f
         var bestIdx = 0
         var bestDist = Float.MAX_VALUE
-        for (slot in slots) {
+        var firstVisibleIdx = Int.MAX_VALUE
+        var lastVisibleIdx = -1
+        for (slot in slotsOverride) {
             val tf = CoordinateMapper.computeContinuousPageTransform(
                 slot = slot,
-                viewWidth = viewSize.width.toFloat(),
-                cropRect = crop,
-                zoomScale = zoomScale,
+                viewWidth = sizeOverride.width.toFloat(),
+                cropRect = cropOverride,
+                zoomScale = zoomOverride,
                 panX = panX,
                 scrollY = scrollY,
+                explicitScale = scaleOverride,
             )
             val top = tf.offsetY
             val bottom = top + slot.canonicalHeight * tf.scale
-            if (bottom >= -viewSize.height * 0.5f && top <= viewSize.height * 1.5f) {
-                latestOnRequest(slot.pageIndex)
+            if (bottom >= 0f && top <= sizeOverride.height.toFloat()) {
+                if (slot.pageIndex < firstVisibleIdx) firstVisibleIdx = slot.pageIndex
+                if (slot.pageIndex > lastVisibleIdx) lastVisibleIdx = slot.pageIndex
             }
             val mid = (top + bottom) * 0.5f
             val d = abs(mid - centerY)
@@ -262,28 +324,186 @@ fun DesktopScoreCanvas(
                 bestIdx = slot.pageIndex
             }
         }
+        val cols = slotsOverride.first().columns.coerceAtLeast(1)
+        if (lastVisibleIdx >= 0) {
+            val startReq = (firstVisibleIdx - cols).coerceAtLeast(0)
+            val endReq = (lastVisibleIdx + cols).coerceAtMost(slotsOverride.lastIndex)
+            for (idx in startReq..endReq) {
+                latestOnRequest(idx)
+            }
+        } else {
+            latestOnRequest(bestIdx)
+        }
         latestOnVisible(bestIdx)
     }
 
-    // Jump scroll position when switching into CONTINUOUS mode, changing column count, or opening a new document
-    // (never during continuous scroll updates, which would snap backward at high zoom).
-    LaunchedEffect(readingMode, safeCols, documentKey) {
+    /**
+     * Smoothly updates continuous zoom, viewport size, or crop while pinning the exact column &
+     * vertical measure under ([focusX], [focusY]) across any `1 <-> 2 <-> 3 <-> 4` column reflow.
+     */
+    fun reflowContinuousViewport(
+        nextZoom: Float,
+        focusX: Float,
+        focusY: Float,
+        oldSize: IntSize = viewSize,
+        newSize: IntSize = viewSize,
+        oldCrop: CropRect = latestStableContinuousCrop,
+        newCrop: CropRect = latestStableContinuousCrop,
+        newFocusY: Float = focusY,
+    ) {
+        val nw = newSize.width.toFloat()
+        val nh = newSize.height.toFloat()
+        if (nw <= 0f || nh <= 0f || latestPageDims.isEmpty()) {
+            zoomScale = nextZoom
+            return
+        }
+        val isAuto = latestReadingMode == ReadingMode.CONTINUOUS && latestPagesPerViewMode == PagesPerView.AUTO
+        val oldZoom = zoomScale
+        val oldSlots = latestSlots
+        val oldCols = oldSlots.firstOrNull()?.columns ?: latestActiveContinuousCols
+
+        val ow = oldSize.width.toFloat()
+        val oh = oldSize.height.toFloat()
+        var anchorPage = latestSinglePage.coerceIn(0, latestPageDims.lastIndex)
+        var anchorPageY = 0f
+        if (ow > 0f && oh > 0f && oldSlots.isNotEmpty()) {
+            val oldScale = explicitContinuousScale(oldCrop, oldZoom, oldSize, isAuto)
+            val oldCandidates = ArrayList<Pair<Int, PageTransform>>()
+            for (slot in oldSlots) {
+                val tf = CoordinateMapper.computeContinuousPageTransform(
+                    slot = slot,
+                    viewWidth = ow,
+                    cropRect = oldCrop,
+                    zoomScale = oldZoom,
+                    panX = panX,
+                    scrollY = docScrollY,
+                    explicitScale = oldScale,
+                )
+                val top = tf.offsetY
+                val bottom = top + slot.canonicalHeight * tf.scale
+                if (bottom >= -oh && top <= oh * 2f) {
+                    oldCandidates.add(slot.pageIndex to tf)
+                }
+            }
+            val hit = CoordinateMapper.findHitPage(focusX, focusY, oldCandidates)
+            if (hit != null) {
+                anchorPage = hit.first
+                anchorPageY = hit.second.viewToPageY(focusY)
+            }
+        }
+
+        val newCols = if (isAuto) {
+            CoordinateMapper.computeAutoContinuousColumns(nw, nh, newCrop, nextZoom, latestPageDims.size, latestRefHeight)
+        } else {
+            latestFixedCols
+        }
+        val newSlots = if (oldSlots.firstOrNull()?.columns == newCols) {
+            oldSlots
+        } else {
+            CoordinateMapper.buildContinuousLayout(latestPageDims, columns = newCols)
+        }
+        val newScale = explicitContinuousScale(newCrop, nextZoom, newSize, isAuto)
+
+        zoomScale = nextZoom
+        if (newCols != oldCols) {
+            panX = 0f
+        } else if (oldZoom > 0f && nextZoom != oldZoom) {
+            panX *= (nextZoom / oldZoom)
+        }
+        val targetSlot = newSlots.getOrNull(anchorPage)
+        if (targetSlot != null) {
+            val unshifted = CoordinateMapper.computeContinuousPageTransform(
+                slot = targetSlot,
+                viewWidth = nw,
+                cropRect = newCrop,
+                zoomScale = nextZoom,
+                panX = panX,
+                scrollY = 0f,
+                explicitScale = newScale,
+            )
+            docScrollY = clampContinuousScroll(
+                rawY = unshifted.pageToViewY(anchorPageY) - newFocusY,
+                slotsOverride = newSlots,
+                zoomOverride = nextZoom,
+                cropOverride = newCrop,
+                sizeOverride = newSize,
+                scaleOverride = newScale,
+            )
+        }
+        reportVisibleContinuousPage(
+            scrollY = docScrollY,
+            slotsOverride = newSlots,
+            zoomOverride = nextZoom,
+            cropOverride = newCrop,
+            sizeOverride = newSize,
+            scaleOverride = newScale,
+        )
+    }
+
+    // Apply explicit margin-crop commands from toolbar, re-anchoring scroll cleanly in CONTINUOUS mode.
+    LaunchedEffect(cropCommandSeq, documentKey) {
+        if (cropCommandSeq > 0) {
+            val oldCrop = latestStableContinuousCrop
+            val nextCrop = if (cropCommandValue) {
+                latestRendered[latestSinglePage]?.cropRect
+                    ?: latestRendered.values.firstOrNull()?.cropRect
+                    ?: CropRect.FULL
+            } else {
+                CropRect.FULL
+            }
+            latchedContinuousCrop = if (cropCommandValue && nextCrop != CropRect.FULL) nextCrop else null
+            layoutUsesCrop = cropCommandValue
+            panX = 0f
+            panY = 0f
+            if (latestReadingMode == ReadingMode.CONTINUOUS && viewSize.width > 0 && viewSize.height > 0) {
+                reflowContinuousViewport(
+                    nextZoom = 1f,
+                    focusX = viewSize.width * 0.5f,
+                    focusY = viewSize.height * 0.5f,
+                    oldCrop = oldCrop,
+                    newCrop = nextCrop,
+                )
+            } else {
+                zoomScale = 1f
+            }
+        }
+    }
+
+    // Reset zoom and jump scroll only when switching reading mode, explicit PagesPerView setting, or document
+    // (never when zoom itself causes Auto-layout columns to reflow!).
+    LaunchedEffect(readingMode, pagesPerViewMode, documentKey) {
         zoomScale = 1f
         panX = 0f
         panY = 0f
-        if (readingMode == ReadingMode.CONTINUOUS && continuousSlots.isNotEmpty() && viewSize.width > 0) {
-            val idx = latestSinglePage.coerceIn(0, continuousSlots.lastIndex)
-            val crop = effectiveCrop(latestRendered, idx, layoutUsesCrop)
+        if (readingMode == ReadingMode.CONTINUOUS && pageDimensions.isNotEmpty() && viewSize.width > 0 && viewSize.height > 0) {
+            val isAuto = pagesPerViewMode == PagesPerView.AUTO
+            val crop = latestStableContinuousCrop
+            val cols = if (isAuto) {
+                CoordinateMapper.computeAutoContinuousColumns(
+                    viewWidth = viewSize.width.toFloat(),
+                    viewHeight = viewSize.height.toFloat(),
+                    cropRect = crop,
+                    zoomScale = 1f,
+                    pageCount = pageDimensions.size,
+                    referenceCanonicalHeight = refCanonicalHeight,
+                )
+            } else {
+                fixedCols
+            }
+            val slots = CoordinateMapper.buildContinuousLayout(pageDimensions, columns = cols)
+            val scale = explicitContinuousScale(crop, zoom = 1f, isAuto = isAuto)
+            val idx = latestSinglePage.coerceIn(0, slots.lastIndex)
             val anchorTf = CoordinateMapper.computeContinuousPageTransform(
-                slot = continuousSlots[idx],
+                slot = slots[idx],
                 viewWidth = viewSize.width.toFloat(),
                 cropRect = crop,
                 zoomScale = 1f,
                 panX = 0f,
                 scrollY = 0f,
+                explicitScale = scale,
             )
-            docScrollY = clampContinuousScroll(anchorTf.offsetY.coerceAtLeast(0f))
-            reportVisibleContinuousPage(docScrollY)
+            docScrollY = clampContinuousScroll(anchorTf.offsetY.coerceAtLeast(0f), slotsOverride = slots, zoomOverride = 1f, cropOverride = crop, scaleOverride = scale)
+            reportVisibleContinuousPage(docScrollY, slotsOverride = slots, zoomOverride = 1f, cropOverride = crop, scaleOverride = scale)
         }
     }
 
@@ -297,19 +517,22 @@ fun DesktopScoreCanvas(
         viewportController.onAdjustZoom = { factor ->
             val next = (zoomScale * factor).coerceIn(CoordinateMapper.MIN_ZOOM, CoordinateMapper.MAX_ZOOM)
             if (next != zoomScale) {
-                val ratio = next / zoomScale
-                zoomScale = next
                 if (latestReadingMode == ReadingMode.CONTINUOUS) {
-                    docScrollY = clampContinuousScroll(docScrollY * ratio)
-                    reportVisibleContinuousPage(docScrollY)
+                    reflowContinuousViewport(next, viewSize.width * 0.5f, viewSize.height * 0.5f)
+                } else {
+                    zoomScale = next
                 }
                 latestOnManualAdjust()
             }
         }
         viewportController.onResetZoom = {
-            zoomScale = 1f
             panX = 0f
             panY = 0f
+            if (latestReadingMode == ReadingMode.CONTINUOUS) {
+                reflowContinuousViewport(1f, viewSize.width * 0.5f, viewSize.height * 0.5f)
+            } else {
+                zoomScale = 1f
+            }
         }
         onDispose {
             viewportController.onScrollContinuous = null
@@ -368,13 +591,15 @@ fun DesktopScoreCanvas(
                 ?: computeSinglePageTransform(pageIdx)
         }
         val slot = latestSlots.getOrNull(pageIdx) ?: return null
+        val crop = latestStableContinuousCrop
         return CoordinateMapper.computeContinuousPageTransform(
             slot = slot,
             viewWidth = viewSize.width.toFloat(),
-            cropRect = effectiveCrop(latestRendered, latestSinglePage, layoutUsesCrop),
+            cropRect = crop,
             zoomScale = zoomScale,
             panX = panX,
             scrollY = docScrollY,
+            explicitScale = explicitContinuousScale(crop),
         )
     }
 
@@ -390,7 +615,8 @@ fun DesktopScoreCanvas(
             val spread = computeVisibleSpreadTransforms().map { it.first.pageIndex to it.second }
             return CoordinateMapper.findHitPage(viewPos.x, viewPos.y, spread)
         }
-        val crop = effectiveCrop(latestRendered, latestSinglePage, layoutUsesCrop)
+        val crop = latestStableContinuousCrop
+        val expScale = explicitContinuousScale(crop)
         val candidates = ArrayList<Pair<Int, PageTransform>>()
         for (slot in latestSlots) {
             val tf = CoordinateMapper.computeContinuousPageTransform(
@@ -400,6 +626,7 @@ fun DesktopScoreCanvas(
                 zoomScale = zoomScale,
                 panX = panX,
                 scrollY = docScrollY,
+                explicitScale = expScale,
             )
             val top = tf.offsetY
             val bottom = top + slot.canonicalHeight * tf.scale
@@ -415,10 +642,34 @@ fun DesktopScoreCanvas(
             .fillMaxSize()
             .background(Color(0xFF141416))
             .onSizeChanged { newSize ->
+                val oldSize = viewSize
+                val hadSize = oldSize.width > 0 && oldSize.height > 0
                 viewSize = newSize
-                if (latestReadingMode == ReadingMode.CONTINUOUS) {
-                    docScrollY = clampContinuousScroll(docScrollY)
-                    reportVisibleContinuousPage(docScrollY)
+                if (latestReadingMode == ReadingMode.CONTINUOUS && newSize.width > 0 && newSize.height > 0) {
+                    if (hadSize) {
+                        reflowContinuousViewport(
+                            nextZoom = zoomScale,
+                            focusX = oldSize.width * 0.5f,
+                            focusY = oldSize.height * 0.5f,
+                            oldSize = oldSize,
+                            newSize = newSize,
+                            newFocusY = newSize.height * 0.5f,
+                        )
+                    } else {
+                        val isAuto = latestPagesPerViewMode == PagesPerView.AUTO
+                        val crop = latestStableContinuousCrop
+                        val cols = if (isAuto) {
+                            CoordinateMapper.computeAutoContinuousColumns(
+                                newSize.width.toFloat(), newSize.height.toFloat(), crop, zoomScale, latestPageDims.size, latestRefHeight,
+                            )
+                        } else {
+                            latestFixedCols
+                        }
+                        val slots = CoordinateMapper.buildContinuousLayout(latestPageDims, columns = cols)
+                        val scale = explicitContinuousScale(crop, zoomScale, newSize, isAuto)
+                        docScrollY = clampContinuousScroll(docScrollY, slotsOverride = slots, zoomOverride = zoomScale, cropOverride = crop, sizeOverride = newSize, scaleOverride = scale)
+                        reportVisibleContinuousPage(docScrollY, slotsOverride = slots, zoomOverride = zoomScale, cropOverride = crop, sizeOverride = newSize, scaleOverride = scale)
+                    }
                 }
             }
             .pointerInput(documentKey) {
@@ -500,13 +751,11 @@ fun DesktopScoreCanvas(
                                 val factor = if (scrollDelta.y < 0f) 1.12f else 1f / 1.12f
                                 val nextZoom = (zoomScale * factor).coerceIn(CoordinateMapper.MIN_ZOOM, CoordinateMapper.MAX_ZOOM)
                                 if (nextZoom != zoomScale) {
-                                    val ratio = nextZoom / zoomScale
-                                    zoomScale = nextZoom
                                     if (latestReadingMode == ReadingMode.CONTINUOUS) {
-                                        val anchorY = change.position.y
-                                        docScrollY = clampContinuousScroll((docScrollY + anchorY) * ratio - anchorY)
-                                        reportVisibleContinuousPage(docScrollY)
+                                        reflowContinuousViewport(nextZoom, change.position.x, change.position.y)
                                     } else {
+                                        val ratio = nextZoom / zoomScale
+                                        zoomScale = nextZoom
                                         panX *= ratio
                                         panY *= ratio
                                     }
@@ -765,7 +1014,18 @@ fun DesktopScoreCanvas(
                 }
             }
         } else {
-            val crop = effectiveCrop(renderedPages, singlePageIndex, layoutUsesCrop)
+            val crop = stableContinuousCrop
+            val expScale = if (isAutoContinuous) {
+                CoordinateMapper.computeAutoContinuousScale(
+                    viewWidth = size.width,
+                    viewHeight = size.height,
+                    cropRect = crop,
+                    zoomScale = zoomScale,
+                    referenceCanonicalHeight = refCanonicalHeight,
+                )
+            } else {
+                null
+            }
             for (slot in continuousSlots) {
                 val tf = CoordinateMapper.computeContinuousPageTransform(
                     slot = slot,
@@ -774,6 +1034,7 @@ fun DesktopScoreCanvas(
                     zoomScale = zoomScale,
                     panX = panX,
                     scrollY = docScrollY,
+                    explicitScale = expScale,
                 )
                 val top = tf.offsetY
                 val bottom = top + slot.canonicalHeight * tf.scale

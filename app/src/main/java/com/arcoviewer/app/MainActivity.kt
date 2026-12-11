@@ -406,6 +406,7 @@ class MainActivity : ComponentActivity() {
                                             preloadAroundCurrentPage()
                                         }
                                     }
+                                    view.onAutoColumnsChanged = { cols -> setEffectivePagesPerView(cols) }
                                     view.onRequestPage = { ensurePageLoaded(it) }
                                     view.onManualViewportAdjusted = {
                                         if (uiState.cropFitted) {
@@ -419,6 +420,7 @@ class MainActivity : ComponentActivity() {
                                     view.updateState(
                                         documentKey = uiState.documentId,
                                         readingMode = uiState.readingMode,
+                                        pagesPerViewMode = uiState.pagesPerView,
                                         pagesPerView = uiState.effectivePagesPerView,
                                         halfTurnStep = uiState.halfTurnStep,
                                         pageDimensions = uiState.pageDimensions,

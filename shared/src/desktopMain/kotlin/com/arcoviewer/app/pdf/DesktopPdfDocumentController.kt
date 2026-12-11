@@ -151,7 +151,7 @@ class DesktopPdfDocumentController private constructor(
 
     companion object {
         private const val TAG = "ArcoPdfDesktop"
-        private const val MAX_CACHED_PAGES = 16
+        private const val MAX_CACHED_PAGES = 24
         private const val MAX_RENDER_HEIGHT_PX = 4400
 
         private val closeExecutor = Executors.newSingleThreadExecutor { runnable ->

@@ -179,6 +179,7 @@ fun ScoreViewerScreen(
             .background(Color(0xFF141416)),
     ) {
         val isCompact = maxWidth < 600.dp
+        val isAutoContinuous = state.readingMode == ReadingMode.CONTINUOUS && state.pagesPerView == PagesPerView.AUTO
         val resolvedPagesPerView = remember(state.pagesPerView, maxWidth, maxHeight, state.pageCount) {
             CoordinateMapper.resolvePageColumns(
                 mode = state.pagesPerView,
@@ -187,9 +188,12 @@ fun ScoreViewerScreen(
                 pageCount = state.pageCount,
             )
         }
-        LaunchedEffect(resolvedPagesPerView) {
-            onEffectivePagesPerViewChanged(resolvedPagesPerView)
+        LaunchedEffect(isAutoContinuous, resolvedPagesPerView) {
+            if (!isAutoContinuous) {
+                onEffectivePagesPerViewChanged(resolvedPagesPerView)
+            }
         }
+        val activeColumns = if (isAutoContinuous) state.effectivePagesPerView else resolvedPagesPerView
         if (state.pageCount == 0) {
             EmptyScoreState(
                 errorMessage = state.errorMessage,
@@ -216,7 +220,7 @@ fun ScoreViewerScreen(
                 readingMode = state.readingMode,
                 pageIndex = state.pageIndex,
                 halfTurnStep = state.halfTurnStep,
-                columns = resolvedPagesPerView,
+                columns = activeColumns,
                 pageCount = state.pageCount,
             )
             Text(
@@ -366,7 +370,7 @@ fun ScoreViewerScreen(
             SettingsDialog(
                 readingMode = state.readingMode,
                 pagesPerView = state.pagesPerView,
-                resolvedPagesPerView = resolvedPagesPerView,
+                resolvedPagesPerView = activeColumns,
                 halfPageTurnEnabled = state.halfPageTurnEnabled,
                 enabledSymbolCategories = state.enabledSymbolCategories,
                 onReadingModeChange = onReadingModeChange,
@@ -506,7 +510,11 @@ fun SettingsDialog(
                     val nowLabel = resolvedPagesPerView?.let { n ->
                         " (ahora: $n ${if (n == 1) "página" else "páginas"})"
                     }.orEmpty()
-                    "Automático según el tamaño de la pantalla$nowLabel."
+                    if (readingMode == ReadingMode.CONTINUOUS) {
+                        "Auto-layout según el zoom y el tamaño de pantalla$nowLabel. Haz zoom para cambiar cuántas páginas caben por fila."
+                    } else {
+                        "Automático según el tamaño de la pantalla$nowLabel."
+                    }
                 } else {
                     val n = pagesPerView.fixedCount ?: 1
                     "Muestra $n ${if (n == 1) "página" else "páginas"} lado a lado."

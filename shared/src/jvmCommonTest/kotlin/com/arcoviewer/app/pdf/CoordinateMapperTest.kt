@@ -298,4 +298,25 @@ class CoordinateMapperTest {
         // SINGLE_PAGE preserves rolling half-turn order [2, 1]
         assertEquals(listOf(2, 1), SpreadNavigation.visiblePages(ReadingMode.SINGLE_PAGE, 0, 1, 2, 5))
     }
+
+    @Test
+    fun autoContinuousReflowsColumnsSmoothlyByZoomWithoutScaleJump() {
+        // Desktop 16:9 viewport (1920x1080) with 10 A4 pages:
+        // zoom=1.0 -> 2 cols; zoom=1.3 -> 1 col; zoom=0.78 -> 3 cols; zoom=0.55 -> 4 cols
+        assertEquals(2, CoordinateMapper.computeAutoContinuousColumns(1920f, 1080f, CropRect.FULL, 1.0f, 10))
+        assertEquals(1, CoordinateMapper.computeAutoContinuousColumns(1920f, 1080f, CropRect.FULL, 1.3f, 10))
+        assertEquals(3, CoordinateMapper.computeAutoContinuousColumns(1920f, 1080f, CropRect.FULL, 0.78f, 10))
+        assertEquals(4, CoordinateMapper.computeAutoContinuousColumns(1920f, 1080f, CropRect.FULL, 0.55f, 10))
+
+        // Portrait phone (390x844) stays at 1 column at default zoom, reflows to 2 only if zoomed out far
+        assertEquals(1, CoordinateMapper.computeAutoContinuousColumns(390f, 844f, CropRect.FULL, 1.0f, 10))
+        assertEquals(2, CoordinateMapper.computeAutoContinuousColumns(390f, 844f, CropRect.FULL, 0.45f, 10))
+
+        // Scale is strictly monotonic across the 2 -> 1 column transition (no abrupt jump!)
+        val sBefore = CoordinateMapper.computeAutoContinuousScale(1920f, 1080f, CropRect.FULL, 1.20f)
+        val sAfter = CoordinateMapper.computeAutoContinuousScale(1920f, 1080f, CropRect.FULL, 1.25f)
+        assertEquals(2, CoordinateMapper.computeAutoContinuousColumns(1920f, 1080f, CropRect.FULL, 1.20f, 10))
+        assertEquals(1, CoordinateMapper.computeAutoContinuousColumns(1920f, 1080f, CropRect.FULL, 1.25f, 10))
+        assertEquals(1.25f / 1.20f, sAfter / sBefore, 0.001f)
+    }
 }

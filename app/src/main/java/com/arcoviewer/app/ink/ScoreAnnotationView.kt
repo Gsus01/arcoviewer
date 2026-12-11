@@ -31,6 +31,7 @@ import com.arcoviewer.app.pdf.CoordinateMapper
 import com.arcoviewer.app.pdf.CropRect
 import com.arcoviewer.app.pdf.PageDimensions
 import com.arcoviewer.app.pdf.PageTransform
+import com.arcoviewer.app.pdf.PagesPerView
 import com.arcoviewer.app.pdf.ReadingMode
 import com.arcoviewer.app.pdf.RenderedPage
 import com.arcoviewer.app.pdf.SpreadNavigation
@@ -51,11 +52,13 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     var onPreviousPage: (() -> Unit)? = null
     var onNextPage: (() -> Unit)? = null
     var onVisiblePageChanged: ((Int) -> Unit)? = null
+    var onAutoColumnsChanged: ((Int) -> Unit)? = null
     var onRequestPage: ((Int) -> Unit)? = null
     var onToggleToolbar: (() -> Unit)? = null
     var onManualViewportAdjusted: (() -> Unit)? = null
 
     private var readingMode: ReadingMode = ReadingMode.CONTINUOUS
+    private var pagesPerViewMode: PagesPerView = PagesPerView.AUTO
     private var pagesPerView: Int = 1
     private var halfTurnStep: Int = 0
     private var documentKey: String = ""
@@ -69,6 +72,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     // Base crop rect currently applied to layout math; preserved when user pans/zooms manually
     // so unchecking the "Recorte" button never causes the page to jump.
     private var layoutUsesCrop: Boolean = false
+    private var latchedContinuousCrop: CropRect? = null
     private var cropAxisLocked: Boolean = false
     private var toolState: InkToolState = InkToolState()
 
@@ -184,19 +188,17 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         var centerPage = -1
         var bestCenterDist = Float.MAX_VALUE
         val viewCenterY = height * 0.5f
+        var firstVisibleIdx = Int.MAX_VALUE
+        var lastVisibleIdx = -1
 
         for (slot in continuousSlots) {
             val transform = computeContinuousTransform(slot)
             val topView = transform.pageToViewY(0f)
             val bottomView = transform.pageToViewY(slot.canonicalHeight)
-
-            // Skip pages outside viewport, pre-requesting a bounded buffer ahead/behind.
-            if (bottomView < -height * 0.35f || topView > height * 1.35f) continue
-            if (renderedPages[slot.pageIndex] == null) {
-                onRequestPage?.invoke(slot.pageIndex)
-            }
             if (bottomView < 0f || topView > height.toFloat()) continue
 
+            if (slot.pageIndex < firstVisibleIdx) firstVisibleIdx = slot.pageIndex
+            if (slot.pageIndex > lastVisibleIdx) lastVisibleIdx = slot.pageIndex
             drawPage(canvas, slot.pageIndex, transform)
 
             val pageCenterY = (topView + bottomView) * 0.5f
@@ -204,6 +206,18 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             if (dist < bestCenterDist) {
                 bestCenterDist = dist
                 centerPage = slot.pageIndex
+            }
+        }
+
+        // Pre-request only 1 row above & 1 row below visible rows so min-zoom never thrashes the bitmap cache.
+        if (lastVisibleIdx >= 0 && continuousSlots.isNotEmpty()) {
+            val cols = continuousSlots.first().columns.coerceAtLeast(1)
+            val startReq = (firstVisibleIdx - cols).coerceAtLeast(0)
+            val endReq = (lastVisibleIdx + cols).coerceAtMost(continuousSlots.lastIndex)
+            for (idx in startReq..endReq) {
+                if (renderedPages[idx] == null) {
+                    onRequestPage?.invoke(idx)
+                }
             }
         }
 
@@ -308,10 +322,36 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                     panY = (panY - (detector.focusY - height * 0.5f)) * ratio + (detector.focusY - height * 0.5f) + focusDy
                     zoomScale = newZoom
                 } else {
-                    val docFocusY = docScrollY + detector.focusY
-                    val newScroll = docFocusY * ratio - detector.focusY - focusDy
+                    val anchor = findContinuousAnchor(detector.focusX, detector.focusY)
+                    val oldCols = continuousSlots.firstOrNull()?.columns ?: pagesPerView
                     zoomScale = newZoom
-                    docScrollY = newScroll.coerceIn(minContinuousScroll(), maxContinuousScroll())
+                    if (isAutoContinuousLayout()) {
+                        val newCols = computeAutoContinuousCols(newZoom)
+                        if (newCols != oldCols) {
+                            pagesPerView = newCols
+                            continuousSlots = CoordinateMapper.buildContinuousLayout(pageDimensions, columns = newCols)
+                            panX = 0f
+                            onAutoColumnsChanged?.invoke(newCols)
+                        }
+                    }
+                    val targetSlot = continuousSlots.getOrNull(anchor.first)
+                    if (targetSlot != null) {
+                        val unshifted = CoordinateMapper.computeContinuousPageTransform(
+                            slot = targetSlot,
+                            viewWidth = width.toFloat(),
+                            cropRect = continuousCropRect(),
+                            zoomScale = newZoom,
+                            panX = panX,
+                            scrollY = 0f,
+                            explicitScale = explicitContinuousScale(newZoom),
+                        )
+                        val newScroll = unshifted.pageToViewY(anchor.second) - detector.focusY - focusDy
+                        docScrollY = newScroll.coerceIn(minContinuousScroll(), maxContinuousScroll())
+                    } else {
+                        val docFocusY = docScrollY + detector.focusY
+                        val newScroll = docFocusY * ratio - detector.focusY - focusDy
+                        docScrollY = newScroll.coerceIn(minContinuousScroll(), maxContinuousScroll())
+                    }
                     updateReportedVisiblePage()
                 }
                 onManualViewportAdjusted?.invoke()
@@ -390,6 +430,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     fun updateState(
         documentKey: String,
         readingMode: ReadingMode,
+        pagesPerViewMode: PagesPerView,
         pagesPerView: Int,
         halfTurnStep: Int,
         pageDimensions: List<PageDimensions>,
@@ -403,7 +444,9 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         val safeCols = pagesPerView.coerceAtLeast(1)
         val docChanged = this.documentKey != documentKey
         val modeChanged = this.readingMode != readingMode
-        val columnsChanged = this.pagesPerView != safeCols
+        val pvModeChanged = this.pagesPerViewMode != pagesPerViewMode
+        val autoCont = readingMode == ReadingMode.CONTINUOUS && pagesPerViewMode == PagesPerView.AUTO
+        val columnsChanged = !autoCont && this.pagesPerView != safeCols
         val effectiveStep = if (readingMode == ReadingMode.SINGLE_PAGE) halfTurnStep.coerceAtLeast(0) else 0
         val halfTurnChanged = this.halfTurnStep != effectiveStep
         val singlePageChanged = readingMode == ReadingMode.SINGLE_PAGE && this.currentSinglePageIndex != singlePageIndex
@@ -417,21 +460,28 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         }
         this.cropAxisLocked = cropAxisLocked
         this.halfTurnStep = effectiveStep
+        this.pagesPerViewMode = pagesPerViewMode
 
         if (docChanged || this.pageDimensions != pageDimensions) {
             cancelActiveInk()
             scroller.forceFinished(true)
             this.documentKey = documentKey
             this.pageDimensions = pageDimensions
-            this.pagesPerView = safeCols
-            this.continuousSlots = CoordinateMapper.buildContinuousLayout(pageDimensions, columns = safeCols)
-            this.currentSinglePageIndex = singlePageIndex
+            this.readingMode = readingMode
+            this.latchedContinuousCrop = null
             this.zoomScale = 1f
             this.panX = 0f
             this.panY = 0f
             this.docScrollY = 0f
             this.lastReportedVisiblePage = -1
-        } else if (columnsChanged) {
+            this.currentSinglePageIndex = singlePageIndex
+            val initCols = if (autoCont && width > 0 && height > 0) computeAutoContinuousCols(1f) else safeCols
+            this.pagesPerView = initCols
+            this.continuousSlots = CoordinateMapper.buildContinuousLayout(pageDimensions, columns = initCols)
+            if (autoCont && width > 0 && height > 0) {
+                onAutoColumnsChanged?.invoke(initCols)
+            }
+        } else if (pvModeChanged || columnsChanged) {
             cancelActiveInk()
             scroller.forceFinished(true)
             val anchorPage = if (this.readingMode == ReadingMode.CONTINUOUS) {
@@ -439,11 +489,16 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             } else {
                 singlePageIndex.coerceIn(0, (pageDimensions.size - 1).coerceAtLeast(0))
             }
-            this.pagesPerView = safeCols
-            this.continuousSlots = CoordinateMapper.buildContinuousLayout(pageDimensions, columns = safeCols)
+            this.readingMode = readingMode
             this.zoomScale = 1f
             this.panX = 0f
             this.panY = 0f
+            val nextCols = if (autoCont && width > 0 && height > 0) computeAutoContinuousCols(1f) else safeCols
+            this.pagesPerView = nextCols
+            this.continuousSlots = CoordinateMapper.buildContinuousLayout(pageDimensions, columns = nextCols)
+            if (autoCont && width > 0 && height > 0) {
+                onAutoColumnsChanged?.invoke(nextCols)
+            }
             if (readingMode == ReadingMode.CONTINUOUS) {
                 scrollToPage(anchorPage)
             }
@@ -462,6 +517,12 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             this.zoomScale = 1f
             this.panX = 0f
             this.panY = 0f
+            val nextCols = if (autoCont && width > 0 && height > 0) computeAutoContinuousCols(1f) else safeCols
+            this.pagesPerView = nextCols
+            this.continuousSlots = CoordinateMapper.buildContinuousLayout(pageDimensions, columns = nextCols)
+            if (autoCont && width > 0 && height > 0) {
+                onAutoColumnsChanged?.invoke(nextCols)
+            }
             if (readingMode == ReadingMode.CONTINUOUS) {
                 scrollToPage(targetPage)
             }
@@ -483,13 +544,49 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
      */
     fun applyCropFit(useCrop: Boolean) {
         scroller.forceFinished(true)
+        val anchor = if (readingMode == ReadingMode.CONTINUOUS && width > 0 && height > 0) {
+            findContinuousAnchor(width * 0.5f, height * 0.5f)
+        } else {
+            null
+        }
         layoutUsesCrop = useCrop
+        latchedContinuousCrop = if (useCrop) {
+            renderedPages[lastReportedVisiblePage]?.cropRect
+                ?: renderedPages[0]?.cropRect
+                ?: renderedPages.values.firstOrNull()?.cropRect
+        } else {
+            null
+        }
         zoomScale = 1f
         panX = 0f
         if (readingMode == ReadingMode.SINGLE_PAGE) {
             panY = 0f
         } else {
-            docScrollY = docScrollY.coerceIn(minContinuousScroll(), maxContinuousScroll())
+            if (isAutoContinuousLayout()) {
+                val newCols = computeAutoContinuousCols(1f)
+                if (newCols != pagesPerView || continuousSlots.firstOrNull()?.columns != newCols) {
+                    pagesPerView = newCols
+                    continuousSlots = CoordinateMapper.buildContinuousLayout(pageDimensions, columns = newCols)
+                    onAutoColumnsChanged?.invoke(newCols)
+                }
+            }
+            val targetSlot = anchor?.let { continuousSlots.getOrNull(it.first) }
+            if (anchor != null && targetSlot != null && width > 0 && height > 0) {
+                val unshifted = CoordinateMapper.computeContinuousPageTransform(
+                    slot = targetSlot,
+                    viewWidth = width.toFloat(),
+                    cropRect = continuousCropRect(),
+                    zoomScale = 1f,
+                    panX = 0f,
+                    scrollY = 0f,
+                    explicitScale = explicitContinuousScale(1f),
+                )
+                docScrollY = (unshifted.pageToViewY(anchor.second) - height * 0.5f)
+                    .coerceIn(minContinuousScroll(), maxContinuousScroll())
+            } else {
+                docScrollY = docScrollY.coerceIn(minContinuousScroll(), maxContinuousScroll())
+            }
+            updateReportedVisiblePage()
         }
         dryLayerView.invalidate()
     }
@@ -539,10 +636,15 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
     private fun continuousCropRect(): CropRect {
         if (!layoutUsesCrop) return CropRect.FULL
-        return renderedPages[lastReportedVisiblePage]?.cropRect
+        latchedContinuousCrop?.let { return it }
+        val resolved = renderedPages[lastReportedVisiblePage]?.cropRect
             ?: renderedPages[0]?.cropRect
             ?: renderedPages.values.firstOrNull()?.cropRect
-            ?: CropRect.FULL
+        if (resolved != null) {
+            latchedContinuousCrop = resolved
+            return resolved
+        }
+        return CropRect.FULL
     }
 
     private fun computeSinglePageTransform(pageIndex: Int): PageTransform {
@@ -559,6 +661,49 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         )
     }
 
+    private fun isAutoContinuousLayout(): Boolean =
+        readingMode == ReadingMode.CONTINUOUS && pagesPerViewMode == PagesPerView.AUTO && width > 0 && height > 0
+
+    private fun referenceCanonicalHeight(): Float =
+        pageDimensions.firstOrNull()?.canonicalHeight ?: (CoordinateMapper.CANONICAL_PAGE_WIDTH * 1.414f)
+
+    private fun explicitContinuousScale(zoom: Float = zoomScale): Float? {
+        if (!isAutoContinuousLayout()) return null
+        return CoordinateMapper.computeAutoContinuousScale(
+            viewWidth = width.toFloat(),
+            viewHeight = height.toFloat(),
+            cropRect = continuousCropRect(),
+            zoomScale = zoom,
+            referenceCanonicalHeight = referenceCanonicalHeight(),
+        )
+    }
+
+    private fun computeAutoContinuousCols(zoom: Float = zoomScale): Int =
+        CoordinateMapper.computeAutoContinuousColumns(
+            viewWidth = width.toFloat(),
+            viewHeight = height.toFloat(),
+            cropRect = continuousCropRect(),
+            zoomScale = zoom,
+            pageCount = pageDimensions.size,
+            referenceCanonicalHeight = referenceCanonicalHeight(),
+        )
+
+    private fun findContinuousAnchor(focusX: Float, focusY: Float): Pair<Int, Float> {
+        val fallbackPage = lastReportedVisiblePage.coerceIn(0, (pageDimensions.size - 1).coerceAtLeast(0))
+        if (continuousSlots.isEmpty() || width <= 0 || height <= 0) return fallbackPage to 0f
+        val candidates = ArrayList<Pair<Int, PageTransform>>()
+        for (slot in continuousSlots) {
+            val tf = computeContinuousTransform(slot)
+            val top = tf.pageToViewY(0f)
+            val bottom = tf.pageToViewY(slot.canonicalHeight)
+            if (bottom >= -height && top <= height * 2f) {
+                candidates.add(slot.pageIndex to tf)
+            }
+        }
+        val hit = CoordinateMapper.findHitPage(focusX, focusY, candidates) ?: return fallbackPage to 0f
+        return hit.first to hit.second.viewToPageY(focusY)
+    }
+
     private fun computeContinuousTransform(slot: ContinuousPageSlot): PageTransform =
         CoordinateMapper.computeContinuousPageTransform(
             slot = slot,
@@ -567,6 +712,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             zoomScale = zoomScale,
             panX = panX,
             scrollY = docScrollY,
+            explicitScale = explicitContinuousScale(),
         )
 
     private fun minContinuousScroll(): Float =
@@ -579,6 +725,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             viewHeight = height.toFloat(),
             cropRect = continuousCropRect(),
             zoomScale = zoomScale,
+            explicitScale = explicitContinuousScale(),
         )
 
     private fun computeVisibleSpreadTransforms(): List<Pair<VisibleSpreadPage, PageTransform>> {
@@ -943,7 +1090,20 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (readingMode == ReadingMode.CONTINUOUS && w > 0 && h > 0) {
+        if (readingMode == ReadingMode.CONTINUOUS && w > 0 && h > 0 && pageDimensions.isNotEmpty()) {
+            val anchorPage = lastReportedVisiblePage.coerceIn(0, pageDimensions.lastIndex)
+            if (pagesPerViewMode == PagesPerView.AUTO) {
+                val newCols = computeAutoContinuousCols(zoomScale)
+                if (newCols != pagesPerView || continuousSlots.firstOrNull()?.columns != newCols) {
+                    pagesPerView = newCols
+                    continuousSlots = CoordinateMapper.buildContinuousLayout(pageDimensions, columns = newCols)
+                    panX = 0f
+                    onAutoColumnsChanged?.invoke(newCols)
+                }
+            }
+            if (oldw > 0 && oldh > 0) {
+                scrollToPage(anchorPage)
+            }
             docScrollY = docScrollY.coerceIn(minContinuousScroll(), maxContinuousScroll())
             updateReportedVisiblePage()
         }

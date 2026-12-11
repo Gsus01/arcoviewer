@@ -271,6 +271,7 @@ fun main(args: Array<String>) {
                                     modifier = modifier,
                                     documentKey = vState.documentId,
                                     readingMode = vState.readingMode,
+                                    pagesPerViewMode = vState.pagesPerView,
                                     pagesPerView = vState.effectivePagesPerView,
                                     halfTurnStep = vState.halfTurnStep,
                                     pageDimensions = vState.pageDimensions,
@@ -289,6 +290,7 @@ fun main(args: Array<String>) {
                                     onPreviousPage = { controller.stepSinglePage(-1) },
                                     onNextPage = { controller.stepSinglePage(+1) },
                                     onVisiblePageChanged = { controller.onVisiblePageChanged(it) },
+                                    onAutoColumnsChanged = { controller.setEffectivePagesPerView(it) },
                                     onRequestPage = { controller.ensurePageLoaded(it) },
                                     onToggleToolbar = {
                                         onDismissPopovers()

@@ -274,7 +274,49 @@ object CoordinateMapper {
     const val MAX_ZOOM = 4.0f
     const val CONTINUOUS_PAGE_GAP = 26f
     const val SPREAD_PAGE_GAP = 24f
+    const val MAX_AUTO_CONTINUOUS_COLUMNS = 4
     private const val MIN_VISIBLE_RATIO = 0.2f
+
+    /**
+     * Computes a zoom-driven continuous scale for [PagesPerView.AUTO] so page size scales smoothly
+     * without jumping when columns reflow (`1 ↔ 2 ↔ 3 ↔ 4`). At `zoomScale = 1f`, each page fits
+     * full-height on landscape/desktop screens (fitting 2+ side-by-side) and full-width on portrait screens.
+     */
+    fun computeAutoContinuousScale(
+        viewWidth: Float,
+        viewHeight: Float,
+        cropRect: CropRect,
+        zoomScale: Float,
+        referenceCanonicalHeight: Float = CANONICAL_PAGE_WIDTH * 1.414f,
+    ): Float {
+        if (viewWidth <= 0f || viewHeight <= 0f) return 1f
+        val pageCropW = (CANONICAL_PAGE_WIDTH * cropRect.width).coerceAtLeast(1f)
+        val pageCropH = (referenceCanonicalHeight.coerceAtLeast(100f) * cropRect.height).coerceAtLeast(1f)
+        val baseScale = min(viewWidth / pageCropW, viewHeight / pageCropH)
+        return baseScale * zoomScale.coerceIn(MIN_ZOOM, MAX_ZOOM)
+    }
+
+    /**
+     * Computes how many pages fit side-by-side in [ReadingMode.CONTINUOUS] auto-layout mode at the
+     * current [zoomScale] and viewport size. Zooming in smoothly wraps to fewer columns; zooming out
+     * pulls more pages into each row (up to [MAX_AUTO_CONTINUOUS_COLUMNS]).
+     */
+    fun computeAutoContinuousColumns(
+        viewWidth: Float,
+        viewHeight: Float,
+        cropRect: CropRect,
+        zoomScale: Float,
+        pageCount: Int,
+        referenceCanonicalHeight: Float = CANONICAL_PAGE_WIDTH * 1.414f,
+    ): Int {
+        if (viewWidth <= 0f || viewHeight <= 0f || pageCount <= 1) return 1
+        val scale = computeAutoContinuousScale(viewWidth, viewHeight, cropRect, zoomScale, referenceCanonicalHeight)
+        val pageViewW = CANONICAL_PAGE_WIDTH * cropRect.width * scale
+        if (pageViewW <= 1f) return 1
+        val gapPx = SPREAD_PAGE_GAP * scale
+        val fitted = ((viewWidth + gapPx) / (pageViewW + gapPx)).toInt()
+        return fitted.coerceIn(1, pageCount.coerceAtMost(MAX_AUTO_CONTINUOUS_COLUMNS))
+    }
 
     /**
      * Resolves how many pages to place side-by-side for [mode] on a viewport of [widthDp] x [heightDp].
@@ -510,6 +552,7 @@ object CoordinateMapper {
         zoomScale: Float,
         panX: Float,
         scrollY: Float,
+        explicitScale: Float? = null,
     ): PageTransform {
         val pageW = CANONICAL_PAGE_WIDTH
         val pageH = slot.canonicalHeight
@@ -524,8 +567,7 @@ object CoordinateMapper {
         val offsetX: Float
 
         if (cols == 1) {
-            val baseScale = viewWidth / (pageW * cropRect.width)
-            scale = baseScale * clampedZoom
+            scale = explicitScale ?: ((viewWidth / (pageW * cropRect.width)) * clampedZoom)
             val cropCenterPageX = pageW * (cropRect.left + cropRect.right) * 0.5f
             val baseOffsetX = viewWidth * 0.5f - cropCenterPageX * scale
             val pageViewW = pageW * scale
@@ -535,8 +577,7 @@ object CoordinateMapper {
         } else {
             val cropW = pageW * cropRect.width
             val totalRowCropW = cols * cropW + (cols - 1) * SPREAD_PAGE_GAP
-            val baseScale = viewWidth / totalRowCropW.coerceAtLeast(1f)
-            scale = baseScale * clampedZoom
+            scale = explicitScale ?: ((viewWidth / totalRowCropW.coerceAtLeast(1f)) * clampedZoom)
             val rowViewW = totalRowCropW * scale
             val maxPanX = (viewWidth * 0.5f + rowViewW * (0.5f - MIN_VISIBLE_RATIO)).coerceAtLeast(0f)
             val rowLeft = viewWidth * 0.5f - rowViewW * 0.5f + panX.coerceIn(-maxPanX, maxPanX)
@@ -565,12 +606,12 @@ object CoordinateMapper {
         viewHeight: Float,
         cropRect: CropRect,
         zoomScale: Float,
+        explicitScale: Float? = null,
     ): Float {
         if (slots.isEmpty() || viewWidth <= 0f) return 0f
         val cols = slots.first().columns.coerceAtLeast(1)
         val totalRowCropW = cols * CANONICAL_PAGE_WIDTH * cropRect.width + (cols - 1) * SPREAD_PAGE_GAP
-        val baseScale = viewWidth / totalRowCropW.coerceAtLeast(1f)
-        val scale = baseScale * zoomScale.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        val scale = explicitScale ?: ((viewWidth / totalRowCropW.coerceAtLeast(1f)) * zoomScale.coerceIn(MIN_ZOOM, MAX_ZOOM))
         val totalPx = continuousTotalHeight(slots) * scale
         return (totalPx - viewHeight * 0.35f).coerceAtLeast(0f)
     }
