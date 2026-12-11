@@ -62,6 +62,7 @@ data class InkToolState(
         const val MIN_HIGHLIGHTER_SIZE = 10.0f
         const val MAX_HIGHLIGHTER_SIZE = 48.0f
 
+        const val COLOR_WHITE = 0xFFFFFFFF.toInt()
         const val COLOR_GRAPHITE = 0xFF1A1A1A.toInt()
         const val COLOR_DIRECTOR_RED = 0xFFD32F2F.toInt()
         const val COLOR_COBALT = 0xFF1565C0.toInt()
