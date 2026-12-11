@@ -1,5 +1,6 @@
 package com.arcoviewer.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -77,6 +78,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -378,10 +380,11 @@ private fun LibraryTopBar(
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = if (isDriveConnected) Color(0x2222C55E) else Color(0x33F59E0B),
-                modifier = Modifier.clickable(onClick = onConnectDrive),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .clickable(onClick = onConnectDrive)
+                        .padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
@@ -405,10 +408,11 @@ private fun LibraryTopBar(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = Color(0xFF27272A),
-                    modifier = Modifier.clickable { addMenuExpanded = true },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = if (isCompact) 10.dp else 14.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .clickable { addMenuExpanded = true }
+                            .padding(horizontal = if (isCompact) 10.dp else 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -426,6 +430,9 @@ private fun LibraryTopBar(
                 DropdownMenu(
                     expanded = addMenuExpanded,
                     onDismissRequest = { addMenuExpanded = false },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     DropdownMenuItem(
                         text = { Text("Carpeta de Google Drive") },
@@ -503,6 +510,7 @@ private fun FolderActionStrip(
                     color = Color(0xFFA1A1AA),
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onNavigateRoot)
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                 )
@@ -520,6 +528,7 @@ private fun FolderActionStrip(
                         fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable(enabled = !isLast) { onNavigateCrumb(idx) }
                             .padding(horizontal = 4.dp, vertical = 4.dp),
                     )
@@ -529,10 +538,11 @@ private fun FolderActionStrip(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = Color(0xFF27272A),
-                    modifier = Modifier.clickable(onClick = onOpenOrderPopup),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .clickable(onClick = onOpenOrderPopup)
+                            .padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -564,10 +574,11 @@ private fun FolderActionStrip(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = if (!isBusy) Color(0x33F59E0B) else Color(0xFF27272A),
-                    modifier = Modifier.clickable(enabled = !isBusy, onClick = onSyncOffline),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .clickable(enabled = !isBusy, onClick = onSyncOffline)
+                            .padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -687,15 +698,16 @@ private fun LibraryHomeContent(
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = Color(0xFF232018),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = { onOpenFavoriteFolder(fav) },
-                                onLongClick = { menuExpanded = true },
-                            ),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { onOpenFavoriteFolder(fav) },
+                                    onLongClick = { menuExpanded = true },
+                                )
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -740,6 +752,9 @@ private fun LibraryHomeContent(
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         if (fav.isDrive) {
                             DropdownMenuItem(
@@ -777,18 +792,19 @@ private fun LibraryHomeContent(
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = Color(0xFF1F1F24),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = { onOpenDriveFolder(folder) },
-                                onLongClick = { menuExpanded = true },
-                            ),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(
-                                horizontal = if (isCompact) 12.dp else 16.dp,
-                                vertical = 14.dp,
-                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { onOpenDriveFolder(folder) },
+                                    onLongClick = { menuExpanded = true },
+                                )
+                                .padding(
+                                    horizontal = if (isCompact) 12.dp else 16.dp,
+                                    vertical = 14.dp,
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
                         ) {
@@ -854,6 +870,9 @@ private fun LibraryHomeContent(
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         DropdownMenuItem(
                             text = { Text(if (isFav) "Quitar de favoritas" else "Añadir a favoritas") },
@@ -898,18 +917,19 @@ private fun LibraryHomeContent(
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = Color(0xFF1F1F24),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = { onOpenLocalFolder(folder) },
-                                onLongClick = { menuExpanded = true },
-                            ),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(
-                                horizontal = if (isCompact) 12.dp else 16.dp,
-                                vertical = 14.dp,
-                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { onOpenLocalFolder(folder) },
+                                    onLongClick = { menuExpanded = true },
+                                )
+                                .padding(
+                                    horizontal = if (isCompact) 12.dp else 16.dp,
+                                    vertical = 14.dp,
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(if (isCompact) 8.dp else 12.dp),
                         ) {
@@ -958,6 +978,9 @@ private fun LibraryHomeContent(
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         DropdownMenuItem(
                             text = { Text(if (isFav) "Quitar de favoritas" else "Añadir a favoritas") },
@@ -1036,10 +1059,10 @@ private fun DriveFolderItemsContent(
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = Color(0xFF1F1F24),
-                    modifier = rowModifier,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = rowModifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -1102,6 +1125,9 @@ private fun DriveFolderItemsContent(
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         DropdownMenuItem(
                             text = { Text(if (isFav) "Quitar de favoritas" else "Añadir a favoritas") },
@@ -1167,10 +1193,10 @@ private fun LocalFolderItemsContent(
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = Color(0xFF1F1F24),
-                    modifier = rowModifier,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = rowModifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -1214,6 +1240,9 @@ private fun LocalFolderItemsContent(
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         DropdownMenuItem(
                             text = { Text(if (isFav) "Quitar de favoritas" else "Añadir a favoritas") },
@@ -1243,8 +1272,14 @@ private fun EmptyFolderMessage() {
 
 @Composable
 private fun SyncProgressBanner(progress: SyncProgress) {
-    Surface(color = Color(0xFF232018), modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF232018),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             val label = if (progress.total > 0) {
                 "Sincronizando (${progress.completed}/${progress.total}): ${progress.currentName}"
             } else {
@@ -1261,13 +1296,17 @@ private fun SyncProgressBanner(progress: SyncProgress) {
             if (progress.total > 0) {
                 LinearProgressIndicator(
                     progress = { (progress.completed.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp)),
                     color = Color(0xFFF59E0B),
                     trackColor = Color(0xFF3F3F46),
                 )
             } else {
                 LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp)),
                     color = Color(0xFFF59E0B),
                     trackColor = Color(0xFF3F3F46),
                 )
@@ -1283,16 +1322,18 @@ private fun StatusBanner(
     onDismiss: () -> Unit,
 ) {
     Surface(
+        onClick = onDismiss,
+        shape = RoundedCornerShape(14.dp),
         color = if (isError) Color(0x33EF4444) else Color(0x2222C55E),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onDismiss),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Text(
             text = message,
             color = if (isError) Color(0xFFFCA5A5) else Color(0xFFBBF7D0),
             style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
         )
     }
 }

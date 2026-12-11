@@ -38,9 +38,6 @@ fun DesktopOAuthConfigDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF1E1E24),
-        titleContentColor = Color(0xFFF4F4F5),
-        textContentColor = Color(0xFFD4D4D8),
         title = { Text("Configurar Google Drive (Escritorio)") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

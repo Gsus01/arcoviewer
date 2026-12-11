@@ -14,9 +14,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.LaunchedEffect
+import com.arcoviewer.app.ui.ArcoTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -320,7 +319,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(activeScreen) {
                 updateSystemBars()
             }
-            MaterialTheme(colorScheme = darkColorScheme()) {
+            ArcoTheme {
                 when (activeScreen) {
                     AppScreen.LIBRARY -> {
                         LibraryScreen(

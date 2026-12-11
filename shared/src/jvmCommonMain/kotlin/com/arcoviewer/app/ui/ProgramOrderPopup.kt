@@ -1,8 +1,8 @@
 package com.arcoviewer.app.ui
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -102,11 +103,11 @@ fun ProgramOrderPopup(
             shape = RoundedCornerShape(24.dp),
             color = Color(0xF718181B),
             tonalElevation = 10.dp,
+            border = BorderStroke(1.dp, Color(0xFF2E2E36)),
             modifier = Modifier
                 .padding(horizontal = if (isCompact) 14.dp else 24.dp, vertical = 28.dp)
                 .fillMaxWidth()
-                .widthIn(max = 440.dp)
-                .border(1.dp, Color(0xFF2E2E36), RoundedCornerShape(24.dp)),
+                .widthIn(max = 440.dp),
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -162,21 +163,21 @@ fun ProgramOrderPopup(
                                     isActive -> Color(0x28F59E0B)
                                     else -> Color(0xFF212126)
                                 },
+                                border = if (isDragging || isActive) {
+                                    BorderStroke(1.dp, Color(0x77F59E0B))
+                                } else {
+                                    null
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(62.dp)
-                                    .border(
-                                        width = if (isDragging || isActive) 1.dp else 0.dp,
-                                        color = if (isDragging || isActive) Color(0x77F59E0B) else Color.Transparent,
-                                        shape = RoundedCornerShape(14.dp),
-                                    )
-                                    .clickable(enabled = !isDragging) {
-                                        onSelectScore(entry)
-                                    },
+                                    .height(62.dp),
                             ) {
                                 Row(
                                     modifier = Modifier
-                                        .fillMaxWidth()
+                                        .fillMaxSize()
+                                        .clickable(enabled = !isDragging) {
+                                            onSelectScore(entry)
+                                        }
                                         .padding(start = 14.dp, end = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
