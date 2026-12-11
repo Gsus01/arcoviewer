@@ -3,6 +3,7 @@ package com.arcoviewer.app.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -440,12 +441,13 @@ fun SettingsDialog(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = if (halfPageTurnEnabled) Color(0x22F59E0B) else Color(0x18FFFFFF),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onHalfPageTurnEnabledChange(!halfPageTurnEnabled) },
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onHalfPageTurnEnabledChange(!halfPageTurnEnabled) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
@@ -488,18 +490,18 @@ fun SettingsDialog(
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = if (selected) Color(0x33F59E0B) else Color(0x14FFFFFF),
-                            modifier = Modifier
-                                .weight(1f)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (selected) Color(0xFFF59E0B) else Color(0x26FFFFFF),
-                                    shape = RoundedCornerShape(10.dp),
-                                )
-                                .clickable { onPagesPerViewChange(option) },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (selected) Color(0xFFF59E0B) else Color(0x26FFFFFF),
+                            ),
+                            modifier = Modifier.weight(1f),
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onPagesPerViewChange(option) }
+                                    .padding(vertical = 8.dp),
                             ) {
                                 Text(
                                     text = option.label,
@@ -546,12 +548,13 @@ fun SettingsDialog(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = if (checked) Color(0x1FF59E0B) else Color(0x14FFFFFF),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onToggleSymbolCategory(category) },
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleSymbolCategory(category) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Checkbox(
@@ -595,12 +598,13 @@ private fun ReadingModeOption(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = if (selected) Color(0x22F59E0B) else Color(0x18FFFFFF),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             RadioButton(selected = selected, onClick = onClick)
@@ -632,10 +636,11 @@ private fun CollapsedToolPill(
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = Color(0xAA18181B),
-        modifier = Modifier.clickable(onClick = onClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            modifier = Modifier
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -747,7 +752,7 @@ private fun ProgramNavCapsule(
         shape = RoundedCornerShape(26.dp),
         color = Color(0xE818181B),
         tonalElevation = 6.dp,
-        modifier = Modifier.border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(26.dp)),
+        border = BorderStroke(1.dp, Color(0x33FFFFFF)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = if (isCompact) 6.dp else 8.dp, vertical = 4.dp),
@@ -876,13 +881,14 @@ private fun TopScoreBar(
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = if (cropFitted) Color(0x33F59E0B) else Color(0x333F3F46),
-                modifier = Modifier.clickable(onClick = onToggleAutoCrop),
             ) {
                 Row(
-                    modifier = Modifier.padding(
-                        horizontal = if (isCompact) 10.dp else 14.dp,
-                        vertical = 8.dp,
-                    ),
+                    modifier = Modifier
+                        .clickable(onClick = onToggleAutoCrop)
+                        .padding(
+                            horizontal = if (isCompact) 10.dp else 14.dp,
+                            vertical = 8.dp,
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
@@ -939,9 +945,9 @@ private fun DriveSyncStatusIndicator(
     }
 
     val showText = !isCompact || status == DriveSyncStatus.ERROR
-    val content: @Composable () -> Unit = {
+    val content: @Composable (Modifier) -> Unit = { rowModifier ->
         Row(
-            modifier = Modifier.padding(
+            modifier = rowModifier.padding(
                 horizontal = if (status == DriveSyncStatus.ERROR) 10.dp else 6.dp,
                 vertical = 6.dp,
             ),
@@ -976,12 +982,11 @@ private fun DriveSyncStatusIndicator(
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = Color(0x33EF4444),
-            modifier = Modifier.clickable(onClick = onRetry),
         ) {
-            content()
+            content(Modifier.clickable(onClick = onRetry))
         }
     } else {
-        content()
+        content(Modifier)
     }
 }
 

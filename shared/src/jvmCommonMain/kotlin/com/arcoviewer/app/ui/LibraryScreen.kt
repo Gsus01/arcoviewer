@@ -358,10 +358,11 @@ private fun LibraryTopBar(
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = if (isDriveConnected) Color(0x2222C55E) else Color(0x33F59E0B),
-                modifier = Modifier.clickable(onClick = onConnectDrive),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .clickable(onClick = onConnectDrive)
+                        .padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
@@ -385,10 +386,11 @@ private fun LibraryTopBar(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = Color(0xFF27272A),
-                    modifier = Modifier.clickable { addMenuExpanded = true },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = if (isCompact) 10.dp else 14.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .clickable { addMenuExpanded = true }
+                            .padding(horizontal = if (isCompact) 10.dp else 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -509,10 +511,11 @@ private fun FolderActionStrip(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = Color(0xFF27272A),
-                    modifier = Modifier.clickable(onClick = onOpenOrderPopup),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .clickable(onClick = onOpenOrderPopup)
+                            .padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -544,10 +547,11 @@ private fun FolderActionStrip(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = if (!isBusy) Color(0x33F59E0B) else Color(0xFF27272A),
-                    modifier = Modifier.clickable(enabled = !isBusy, onClick = onSyncOffline),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .clickable(enabled = !isBusy, onClick = onSyncOffline)
+                            .padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -664,15 +668,16 @@ private fun LibraryHomeContent(
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = Color(0xFF232018),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = { onOpenFavoriteFolder(fav) },
-                                onLongClick = { menuExpanded = true },
-                            ),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { onOpenFavoriteFolder(fav) },
+                                    onLongClick = { menuExpanded = true },
+                                )
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -753,12 +758,13 @@ private fun LibraryHomeContent(
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color(0xFF1F1F24),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenDriveFolder(folder) },
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenDriveFolder(folder) }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -814,12 +820,13 @@ private fun LibraryHomeContent(
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color(0xFF1F1F24),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onOpenLocalFolder(folder) },
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenLocalFolder(folder) }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -911,10 +918,10 @@ private fun DriveFolderItemsContent(
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = Color(0xFF1F1F24),
-                    modifier = rowModifier,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = rowModifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -1045,10 +1052,10 @@ private fun LocalFolderItemsContent(
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = Color(0xFF1F1F24),
-                    modifier = rowModifier,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = rowModifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
