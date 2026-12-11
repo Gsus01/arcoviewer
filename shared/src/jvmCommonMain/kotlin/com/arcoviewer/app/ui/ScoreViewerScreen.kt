@@ -6,6 +6,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -71,6 +74,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,8 +82,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.arcoviewer.app.ink.InkTool
 import com.arcoviewer.app.ink.InkToolState
@@ -1153,7 +1165,8 @@ private fun InkToolbar(
                                 modifier = Modifier
                                     .size(previewDotDp)
                                     .clip(CircleShape)
-                                    .background(Color(toolState.activeColorArgb or 0xFF000000.toInt())),
+                                    .background(Color(toolState.activeColorArgb or 0xFF000000.toInt()))
+                                    .border(0.5.dp, Color(0x40FFFFFF), CircleShape),
                             )
                         }
                     }
@@ -1251,7 +1264,8 @@ private fun InkToolbar(
                             modifier = Modifier
                                 .size(previewDotDp)
                                 .clip(CircleShape)
-                                .background(Color(toolState.activeColorArgb or 0xFF000000.toInt())),
+                                .background(Color(toolState.activeColorArgb or 0xFF000000.toInt()))
+                                .border(0.5.dp, Color(0x40FFFFFF), CircleShape),
                         )
                     }
                 }
@@ -1371,7 +1385,6 @@ private fun StrokeSizePopover(
     }
 }
 
-@Suppress("DEPRECATION")
 @Composable
 private fun ColorPickerPopover(
     currentOpaqueArgb: Int,
@@ -1379,29 +1392,50 @@ private fun ColorPickerPopover(
     onColorSelected: (Int) -> Unit,
     onClose: () -> Unit,
 ) {
-    val initialHsv = remember(currentOpaqueArgb) {
-        argbToHsv(currentOpaqueArgb)
-    }
-    var hue by remember(currentOpaqueArgb) { mutableFloatStateOf(initialHsv[0]) }
-    var saturation by remember(currentOpaqueArgb) { mutableFloatStateOf(initialHsv[1].coerceAtLeast(0.15f)) }
-    var brightness by remember(currentOpaqueArgb) { mutableFloatStateOf(initialHsv[2].coerceAtLeast(0.15f)) }
+    val initialHsv = remember { argbToHsv(currentOpaqueArgb) }
+    var hue by remember { mutableFloatStateOf(initialHsv[0]) }
+    var saturation by remember { mutableFloatStateOf(initialHsv[1]) }
+    var brightness by remember { mutableFloatStateOf(initialHsv[2]) }
 
+    // Sync sliders when an external preset/toolbar color is chosen, preserving hue/sat on achromatic drags.
+    LaunchedEffect(currentOpaqueArgb) {
+        if ((hsvToArgb(hue, saturation, brightness) and 0x00FFFFFF) != (currentOpaqueArgb and 0x00FFFFFF)) {
+            val hsv = argbToHsv(currentOpaqueArgb)
+            if (hsv[1] > 0f) hue = hsv[0]
+            if (hsv[2] > 0f) saturation = hsv[1]
+            brightness = hsv[2]
+        }
+    }
+
+    val liveColor = Color(currentOpaqueArgb)
+    val lightPreview = isLightColor(currentOpaqueArgb)
     val swatches = listOf(
-        0xFF1A1A1A.toInt(), 0xFF52525B.toInt(), 0xFFD32F2F.toInt(), 0xFFE65100.toInt(),
-        0xFFFBC02D.toInt(), 0xFF2E7D32.toInt(), 0xFF00838F.toInt(), 0xFF1565C0.toInt(),
-        0xFF6A1B9A.toInt(), 0xFFC2185B.toInt(),
+        InkToolState.COLOR_WHITE,
+        0xFF52525B.toInt(),
+        InkToolState.COLOR_GRAPHITE,
+        InkToolState.COLOR_DIRECTOR_RED,
+        0xFFE65100.toInt(),
+        0xFFFBC02D.toInt(),
+        0xFF2E7D32.toInt(),
+        0xFF00838F.toInt(),
+        0xFF0288D1.toInt(),
+        InkToolState.COLOR_COBALT,
+        0xFF6A1B9A.toInt(),
+        0xFFC2185B.toInt(),
     )
+    val dotSize = if (isCompact) 34.dp else 36.dp
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = Color(0xF518181B),
         tonalElevation = 8.dp,
+        modifier = Modifier.border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(20.dp)),
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = if (isCompact) 320.dp else 360.dp)
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .widthIn(min = 280.dp, max = if (isCompact) 328.dp else 360.dp)
+                .padding(if (isCompact) 12.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isCompact) 10.dp else 12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1411,76 +1445,200 @@ private fun ColorPickerPopover(
                 Text(
                     text = "Color",
                     color = Color(0xFFF4F4F5),
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = Color(0xFFA1A1AA), modifier = Modifier.size(16.dp))
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Cerrar",
+                        tint = Color(0xFFA1A1AA),
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
             }
 
-            if (isCompact) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    swatches.chunked(5).forEach { rowSwatches ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                        ) {
-                            rowSwatches.forEach { argb ->
-                                ColorDot(
-                                    color = Color(argb),
-                                    selected = (argb and 0x00FFFFFF) == (currentOpaqueArgb and 0x00FFFFFF),
-                                    onClick = { onColorSelected(argb) },
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    swatches.forEach { argb ->
-                        ColorDot(
-                            color = Color(argb),
-                            selected = (argb and 0x00FFFFFF) == (currentOpaqueArgb and 0x00FFFFFF),
-                            onClick = { onColorSelected(argb) },
-                        )
-                    }
-                }
-            }
-
+            // Prominent live preview so the user sees the mixed color immediately without looking at the toolbar.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(10.dp)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red),
-                        ),
-                    ),
-            )
-            Slider(
-                value = hue,
-                onValueChange = {
-                    hue = it
-                    val effectiveSat = if (saturation < 0.25f) 0.85f else saturation
-                    saturation = effectiveSat
-                    onColorSelected(hsvToArgb(hue, effectiveSat, brightness))
-                },
-                valueRange = 0f..360f,
-                modifier = Modifier.height(26.dp),
-            )
+                    .height(if (isCompact) 38.dp else 42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(liveColor)
+                    .border(
+                        width = 1.dp,
+                        color = if (lightPreview) Color(0x40000000) else Color(0x38FFFFFF),
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Text(
+                    text = formatOpaqueHex(currentOpaqueArgb),
+                    color = if (lightPreview) Color(0xCC18181B) else Color(0xE6F4F4F5),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
 
-            Slider(
-                value = brightness,
-                onValueChange = {
-                    brightness = it
-                    onColorSelected(hsvToArgb(hue, saturation, brightness))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                swatches.chunked(6).forEach { rowSwatches ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        rowSwatches.forEach { argb ->
+                            ColorDot(
+                                color = Color(argb),
+                                selected = (argb and 0x00FFFFFF) == (currentOpaqueArgb and 0x00FFFFFF),
+                                size = dotSize,
+                                onClick = { onColorSelected(argb) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ColorGradientSlider(
+                    label = "Tono",
+                    value = hue,
+                    valueRange = 0f..360f,
+                    gradientColors = HUE_GRADIENT_COLORS,
+                    thumbColor = Color(hsvToArgb(hue, 1f, 1f)),
+                    onValueChange = { nextHue ->
+                        val updated = hsvAfterHueDrag(nextHue, saturation, brightness)
+                        hue = updated[0]
+                        saturation = updated[1]
+                        brightness = updated[2]
+                        onColorSelected(hsvToArgb(hue, saturation, brightness))
+                    },
+                )
+                ColorGradientSlider(
+                    label = "Saturación",
+                    value = saturation,
+                    valueRange = 0f..1f,
+                    gradientColors = listOf(
+                        Color(hsvToArgb(hue, 0f, brightness)),
+                        Color(hsvToArgb(hue, 1f, brightness)),
+                    ),
+                    thumbColor = liveColor,
+                    onValueChange = { nextSat ->
+                        saturation = nextSat
+                        onColorSelected(hsvToArgb(hue, saturation, brightness))
+                    },
+                )
+                ColorGradientSlider(
+                    label = "Brillo",
+                    value = brightness,
+                    valueRange = 0f..1f,
+                    gradientColors = listOf(
+                        Color.Black,
+                        Color(hsvToArgb(hue, saturation, 1f)),
+                    ),
+                    thumbColor = liveColor,
+                    onValueChange = { nextVal ->
+                        brightness = nextVal
+                        onColorSelected(hsvToArgb(hue, saturation, brightness))
+                    },
+                )
+            }
+        }
+    }
+}
+
+private val HUE_GRADIENT_COLORS = listOf(
+    Color.Red,
+    Color.Yellow,
+    Color.Green,
+    Color.Cyan,
+    Color.Blue,
+    Color.Magenta,
+    Color.Red,
+)
+
+@Composable
+private fun ColorGradientSlider(
+    label: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    gradientColors: List<Color>,
+    thumbColor: Color,
+    onValueChange: (Float) -> Unit,
+) {
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val thumbSize = 22.dp
+    val trackHeight = 14.dp
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-5f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = label,
+            color = Color(0xFFA1A1AA),
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.width(62.dp),
+        )
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .height(30.dp)
+                .semantics {
+                    contentDescription = label
+                    progressBarRangeInfo = ProgressBarRangeInfo(value, valueRange)
+                    setProgress { target ->
+                        latestOnValueChange(target.coerceIn(valueRange.start, valueRange.endInclusive))
+                        true
+                    }
+                }
+                .pointerInput(valueRange) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val thumbRadiusPx = thumbSize.toPx() * 0.5f
+                        val usableWidth = (size.width - thumbRadiusPx * 2f).coerceAtLeast(1f)
+                        fun emitForX(x: Float) {
+                            val frac = ((x - thumbRadiusPx) / usableWidth).coerceIn(0f, 1f)
+                            latestOnValueChange(valueRange.start + frac * span)
+                        }
+                        down.consume()
+                        emitForX(down.position.x)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val active = event.changes.firstOrNull { it.pressed } ?: break
+                            active.consume()
+                            emitForX(active.position.x)
+                        }
+                    }
                 },
-                valueRange = 0.08f..1f,
-                modifier = Modifier.height(26.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            val trackShape = RoundedCornerShape(trackHeight / 2)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(trackHeight)
+                    .clip(trackShape)
+                    .background(Brush.horizontalGradient(gradientColors))
+                    .border(1.dp, Color(0x33FFFFFF), trackShape),
+            )
+            val travelDp = (maxWidth - thumbSize).coerceAtLeast(0.dp)
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(x = (travelDp * fraction).roundToPx(), y = 0) }
+                    .size(thumbSize)
+                    .clip(CircleShape)
+                    .border(1.dp, Color(0x66000000), CircleShape)
+                    .padding(1.dp)
+                    .clip(CircleShape)
+                    .border(2.dp, Color.White, CircleShape)
+                    .padding(2.dp)
+                    .clip(CircleShape)
+                    .background(thumbColor),
             )
         }
     }
@@ -1519,10 +1677,16 @@ private fun ColorDot(
     size: androidx.compose.ui.unit.Dp = 34.dp,
     onClick: () -> Unit,
 ) {
+    val innerBorder = if (color.red * 0.299f + color.green * 0.587f + color.blue * 0.114f > 0.62f) {
+        Color(0x38000000)
+    } else {
+        Color(0x33FFFFFF)
+    }
     Box(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
+            .clickable(onClick = onClick)
             .border(
                 width = if (selected) 2.5.dp else 1.dp,
                 color = if (selected) Color(0xFFF59E0B) else Color(0xFF52525B),
@@ -1531,7 +1695,7 @@ private fun ColorDot(
             .padding(4.dp)
             .clip(CircleShape)
             .background(color)
-            .clickable(onClick = onClick),
+            .border(0.75.dp, innerBorder, CircleShape),
     )
 }
 
@@ -1543,6 +1707,24 @@ private fun ToolbarDivider() {
             .size(width = 1.dp, height = 28.dp)
             .background(Color(0xFF3F3F46)),
     )
+}
+
+internal fun hsvAfterHueDrag(newHue: Float, currentSat: Float, currentVal: Float): FloatArray {
+    val sat = if (currentSat < 0.01f) 0.80f else currentSat
+    val value = if (currentVal < 0.15f && currentSat < 0.01f) 0.85f else currentVal
+    return floatArrayOf(((newHue % 360f) + 360f) % 360f, sat, value)
+}
+
+internal fun isLightColor(argb: Int): Boolean {
+    val r = ((argb ushr 16) and 0xFF) / 255f
+    val g = ((argb ushr 8) and 0xFF) / 255f
+    val b = (argb and 0xFF) / 255f
+    return (0.299f * r + 0.587f * g + 0.114f * b) > 0.62f
+}
+
+internal fun formatOpaqueHex(argb: Int): String {
+    val hex = (argb and 0x00FFFFFF).toString(16).uppercase().padStart(6, '0')
+    return "#$hex"
 }
 
 internal fun argbToHsv(argb: Int): FloatArray {
