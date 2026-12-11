@@ -63,6 +63,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -438,7 +439,7 @@ fun SettingsDialog(
                 if (readingMode == ReadingMode.SINGLE_PAGE) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = Color(0x18FFFFFF),
+                        color = if (halfPageTurnEnabled) Color(0x22F59E0B) else Color(0x18FFFFFF),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onHalfPageTurnEnabledChange(!halfPageTurnEnabled) },
@@ -450,6 +451,7 @@ fun SettingsDialog(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "Paso de media página",
+                                    color = Color(0xFFF4F4F5),
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                 )
@@ -463,6 +465,9 @@ fun SettingsDialog(
                             Switch(
                                 checked = halfPageTurnEnabled,
                                 onCheckedChange = onHalfPageTurnEnabledChange,
+                                colors = SwitchDefaults.colors(
+                                    uncheckedThumbColor = Color(0xFFA1A1AA),
+                                ),
                             )
                         }
                     }
@@ -557,6 +562,7 @@ fun SettingsDialog(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = category.displayName,
+                                    color = Color(0xFFF4F4F5),
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                 )
@@ -600,7 +606,12 @@ private fun ReadingModeOption(
             RadioButton(selected = selected, onClick = onClick)
             Spacer(Modifier.width(4.dp))
             Column {
-                Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    text = title,
+                    color = Color(0xFFF4F4F5),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                )
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color(0xFFA1A1AA))
             }
         }

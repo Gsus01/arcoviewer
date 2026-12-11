@@ -1,13 +1,10 @@
 package com.arcoviewer.desktop
 
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
@@ -25,6 +22,7 @@ import com.arcoviewer.app.DesktopAppScreen
 import com.arcoviewer.app.ink.InkTool
 import com.arcoviewer.app.pdf.ReadingMode
 import com.arcoviewer.app.storage.DesktopAppDirs
+import com.arcoviewer.app.ui.ArcoTheme
 import com.arcoviewer.app.ui.DesktopNativePickers
 import com.arcoviewer.app.ui.DesktopOAuthConfigDialog
 import com.arcoviewer.app.ui.DesktopScoreCanvas
@@ -33,15 +31,6 @@ import com.arcoviewer.app.ui.ScoreViewerScreen
 import com.arcoviewer.app.ui.SettingsDialog
 import java.io.File
 import javax.imageio.ImageIO
-
-private val ArcoDarkColorScheme = darkColorScheme(
-    primary = Color(0xFFF59E0B),
-    onPrimary = Color(0xFF141416),
-    background = Color(0xFF141416),
-    surface = Color(0xFF18181B),
-    onBackground = Color(0xFFF4F4F5),
-    onSurface = Color(0xFFF4F4F5),
-)
 
 fun main(args: Array<String>) {
     // Keep sqlite-jdbc native DLL extraction inside our writable AppData cache folder
@@ -204,7 +193,7 @@ fun main(args: Array<String>) {
                 }
             },
         ) {
-            MaterialTheme(colorScheme = ArcoDarkColorScheme) {
+            ArcoTheme {
                 when (controller.activeScreen) {
                     DesktopAppScreen.LIBRARY -> {
                         LibraryScreen(

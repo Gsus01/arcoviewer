@@ -1,5 +1,6 @@
 package com.arcoviewer.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -71,6 +72,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -404,6 +406,9 @@ private fun LibraryTopBar(
                 DropdownMenu(
                     expanded = addMenuExpanded,
                     onDismissRequest = { addMenuExpanded = false },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     DropdownMenuItem(
                         text = { Text("Carpeta de Google Drive") },
@@ -476,6 +481,7 @@ private fun FolderActionStrip(
                     color = Color(0xFFA1A1AA),
                     style = MaterialTheme.typography.labelMedium,
                     modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onNavigateRoot)
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                 )
@@ -493,6 +499,7 @@ private fun FolderActionStrip(
                         fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable(enabled = !isLast) { onNavigateCrumb(idx) }
                             .padding(horizontal = 4.dp, vertical = 4.dp),
                     )
@@ -710,6 +717,9 @@ private fun LibraryHomeContent(
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         if (fav.isDrive) {
                             DropdownMenuItem(
@@ -967,6 +977,9 @@ private fun DriveFolderItemsContent(
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         DropdownMenuItem(
                             text = { Text(if (isFav) "Quitar de favoritas" else "Añadir a favoritas") },
@@ -1079,6 +1092,9 @@ private fun LocalFolderItemsContent(
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
+                        shape = RoundedCornerShape(16.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         DropdownMenuItem(
                             text = { Text(if (isFav) "Quitar de favoritas" else "Añadir a favoritas") },
@@ -1108,8 +1124,14 @@ private fun EmptyFolderMessage() {
 
 @Composable
 private fun SyncProgressBanner(progress: SyncProgress) {
-    Surface(color = Color(0xFF232018), modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF232018),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             val label = if (progress.total > 0) {
                 "Sincronizando (${progress.completed}/${progress.total}): ${progress.currentName}"
             } else {
@@ -1126,13 +1148,17 @@ private fun SyncProgressBanner(progress: SyncProgress) {
             if (progress.total > 0) {
                 LinearProgressIndicator(
                     progress = { (progress.completed.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp)),
                     color = Color(0xFFF59E0B),
                     trackColor = Color(0xFF3F3F46),
                 )
             } else {
                 LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(4.dp)),
                     color = Color(0xFFF59E0B),
                     trackColor = Color(0xFF3F3F46),
                 )
@@ -1148,16 +1174,18 @@ private fun StatusBanner(
     onDismiss: () -> Unit,
 ) {
     Surface(
+        onClick = onDismiss,
+        shape = RoundedCornerShape(14.dp),
         color = if (isError) Color(0x33EF4444) else Color(0x2222C55E),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onDismiss),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
         Text(
             text = message,
             color = if (isError) Color(0xFFFCA5A5) else Color(0xFFBBF7D0),
             style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
         )
     }
 }
