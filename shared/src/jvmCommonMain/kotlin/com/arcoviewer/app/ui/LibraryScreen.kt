@@ -14,14 +14,19 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -167,11 +172,10 @@ fun LibraryScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF141416))
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .background(Color(0xFF141416)),
     ) {
         val isCompact = maxWidth < 600.dp
+        val safeBarInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
         Column(modifier = Modifier.fillMaxSize()) {
         LibraryTopBar(
             title = state.currentFolder?.name ?: "ArcoViewer",
@@ -202,6 +206,12 @@ fun LibraryScreen(
             )
         }
 
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .windowInsetsPadding(safeBarInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
+        ) {
         state.syncProgress?.let { progress ->
             SyncProgressBanner(progress)
         }
@@ -263,6 +273,7 @@ fun LibraryScreen(
                 onOpenItem = onOpenLocalItem,
                 onToggleFavorite = onToggleLocalFolderFavorite,
             )
+        }
         }
     }
 
@@ -336,6 +347,11 @@ private fun LibraryTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.systemBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                )
                 .padding(horizontal = if (isCompact) 10.dp else 14.dp, vertical = if (isCompact) 10.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 10.dp),
@@ -467,6 +483,11 @@ private fun FolderActionStrip(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.systemBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Horizontal),
+                )
                 .padding(horizontal = if (isCompact) 10.dp else 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp),

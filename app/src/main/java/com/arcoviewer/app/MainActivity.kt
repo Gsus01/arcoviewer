@@ -9,11 +9,14 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -257,7 +260,11 @@ class MainActivity : ComponentActivity() {
         )
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        configureImmersiveMode()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
+        updateSystemBars()
 
         onBackPressedDispatcher.addCallback(
             this,
@@ -310,6 +317,9 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+            LaunchedEffect(activeScreen) {
+                updateSystemBars()
+            }
             MaterialTheme(colorScheme = darkColorScheme()) {
                 when (activeScreen) {
                     AppScreen.LIBRARY -> {
@@ -1420,7 +1430,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) configureImmersiveMode()
+        if (hasFocus) updateSystemBars()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -1486,12 +1496,19 @@ class MainActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    private fun configureImmersiveMode() {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+    private fun updateSystemBars(immersive: Boolean = activeScreen == AppScreen.VIEWER) {
         val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-        insetsController.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        insetsController.isAppearanceLightStatusBars = false
+        insetsController.isAppearanceLightNavigationBars = false
+        if (immersive) {
+            insetsController.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            insetsController.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     private fun openPdfUri(uri: Uri, programEntryId: String?) {
