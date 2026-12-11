@@ -70,6 +70,9 @@ jobs:
 
       - name: Test and build Windows ${{ matrix.arch }} portable app & MSI installer
         shell: pwsh
+        env:
+          ARCO_GOOGLE_CLIENT_ID: ${{ secrets.ARCO_GOOGLE_CLIENT_ID }}
+          ARCO_GOOGLE_CLIENT_SECRET: ${{ secrets.ARCO_GOOGLE_CLIENT_SECRET }}
         run: |
           .\gradlew.bat :shared:desktopTest :desktopApp:createDistributable :desktopApp:packageMsi "-PdesktopArch=${{ matrix.arch }}" --no-daemon
 

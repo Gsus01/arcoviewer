@@ -25,6 +25,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
 import java.nio.file.Files
+import java.util.Properties
 import java.util.concurrent.atomic.AtomicInteger
 
 class DesktopDriveAuthAndTokenTest {
@@ -120,6 +121,79 @@ class DesktopDriveAuthAndTokenTest {
             assertTrue("Expected Failed on CSRF state mismatch, got $rejected", rejected is DesktopAuthOutcome.Failed)
         } finally {
             mockTokenServer.stop(0)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bundledConfigPrecedenceAndZeroJsonInteractiveAuth() = runBlocking {
+        val dir = Files.createTempDirectory("arco_oauth_bundled").toFile()
+        val mockServer = HttpServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0)
+        try {
+            var lastTokenBody = ""
+            mockServer.createContext("/token") { ex ->
+                lastTokenBody = ex.requestBody.bufferedReader(Charsets.UTF_8).readText()
+                val resp = """{"access_token":"acc_bundled","refresh_token":"ref_bundled","expires_in":3600,"scope":"https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/drive.appdata"}"""
+                val bytes = resp.toByteArray(Charsets.UTF_8)
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            mockServer.start()
+            val tokenUrl = "http://127.0.0.1:${mockServer.address.port}/token"
+            val http = OkHttpClient()
+
+            // 1. Parse bundled properties format
+            val parsedProps = DesktopDriveAuthManager.parseBundledProperties(
+                Properties().apply {
+                    setProperty("client_id", "bundled-cid")
+                    setProperty("client_secret", "bundled-sec")
+                },
+            )
+            assertEquals(DesktopOAuthClientConfig("bundled-cid", "bundled-sec"), parsedProps)
+            assertNull(DesktopDriveAuthManager.parseBundledProperties(Properties()))
+
+            // 2. Without env, file, or bundled config -> NeedsClientConfig
+            val unconfigured = DesktopDriveAuthManager(
+                configDir = dir,
+                bundledClientConfig = null,
+                envProvider = { null },
+            )
+            assertNull(unconfigured.loadClientConfig())
+            assertTrue(unconfigured.authorizeInteractive() is DesktopAuthOutcome.NeedsClientConfig)
+
+            // 3. With bundled config only (no oauth_client.json) -> opens browser OAuth directly
+            val bundledAuth = DesktopDriveAuthManager(
+                configDir = dir,
+                tokenEndpoint = tokenUrl,
+                browserOpener = { uri -> simulateBrowserCallback(http, uri, tamperState = false) },
+                bundledClientConfig = parsedProps,
+                envProvider = { null },
+            )
+            assertEquals(parsedProps, bundledAuth.loadClientConfig())
+            val outcome = bundledAuth.authorizeInteractive(timeoutMs = 10_000L)
+            assertTrue("Expected Authorized with bundled config, got $outcome", outcome is DesktopAuthOutcome.Authorized)
+            assertTrue(lastTokenBody.contains("client_id=bundled-cid"))
+            assertTrue(lastTokenBody.contains("client_secret=bundled-sec"))
+
+            // 4. Local oauth_client.json overrides bundled defaults
+            bundledAuth.saveClientConfigFromJson("""{"client_id":"file-cid","client_secret":"file-sec"}""")
+            assertEquals(DesktopOAuthClientConfig("file-cid", "file-sec"), bundledAuth.loadClientConfig())
+
+            // 5. Environment variables override local file and bundled defaults
+            val envAuth = DesktopDriveAuthManager(
+                configDir = dir,
+                bundledClientConfig = parsedProps,
+                envProvider = { key ->
+                    when (key) {
+                        "ARCO_GOOGLE_CLIENT_ID" -> "env-cid"
+                        "ARCO_GOOGLE_CLIENT_SECRET" -> "env-sec"
+                        else -> null
+                    }
+                },
+            )
+            assertEquals(DesktopOAuthClientConfig("env-cid", "env-sec"), envAuth.loadClientConfig())
+        } finally {
+            mockServer.stop(0)
             dir.deleteRecursively()
         }
     }

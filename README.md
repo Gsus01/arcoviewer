@@ -54,14 +54,15 @@ El workflow [`.github/workflows/build-desktop.yml`](.github/workflows/build-desk
 .\gradlew.bat :shared:desktopTest :shared:testAndroidHostTest :app:assembleDebug :app:assembleRelease
 ```
 
-## Configurar Google Drive en escritorio
+## Google Drive en escritorio
 
-La primera vez que pulses **Conectar Drive** en escritorio, ArcoViewer te pedirá las credenciales de un cliente OAuth de tipo **Desktop app** (Google Cloud Console → APIs & Services → Credentials → OAuth Client ID → *Desktop app*):
+Las compilaciones oficiales/CI de escritorio incluyen ya las credenciales OAuth del cliente *Desktop app* inyectadas en tiempo de compilación: basta con pulsar **Conectar Drive** para que se abra el navegador e iniciar sesión con tu cuenta de Google. Los tokens de sesión se guardan cifrados por usuario mediante **Windows DPAPI**.
 
-1. Pega el contenido del JSON descargado o selecciónalo desde el diálogo integrado en la app (se guarda en `%LOCALAPPDATA%\ArcoViewer\oauth_client.json`), **o**
-2. Define las variables de entorno `ARCO_GOOGLE_CLIENT_ID` y `ARCO_GOOGLE_CLIENT_SECRET`.
+Si compilas desde el código fuente por tu cuenta sin credenciales embebidas, puedes configurarlas de tres formas (en orden de prioridad):
 
-Los tokens de sesión se guardan cifrados por usuario mediante **Windows DPAPI**.
+1. Variables de entorno `ARCO_GOOGLE_CLIENT_ID` y `ARCO_GOOGLE_CLIENT_SECRET` (tanto en compilación como en ejecución),
+2. Propiedades en `local.properties` (`arco.google.clientId` y `arco.google.clientSecret`, ignorado por git) para embeberlas al compilar, o
+3. Importar el JSON `client_secret_*.json` (tipo *Desktop app*) desde el diálogo de respaldo en la app (`%LOCALAPPDATA%\ArcoViewer\oauth_client.json`).
 
 ## Atajos de teclado y pedales en escritorio
 

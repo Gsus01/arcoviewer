@@ -27,6 +27,7 @@ import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.Properties
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -73,6 +74,8 @@ class DesktopDriveAuthManager(
     private val authEndpoint: String = GOOGLE_AUTH_ENDPOINT,
     private val tokenEndpoint: String = GOOGLE_TOKEN_ENDPOINT,
     private val browserOpener: (URI) -> Unit = ::openSystemBrowser,
+    private val bundledClientConfig: DesktopOAuthClientConfig? = loadBundledClientConfig(),
+    private val envProvider: (String) -> String? = System::getenv,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val refreshMutex = Mutex()
@@ -93,13 +96,15 @@ class DesktopDriveAuthManager(
     fun hasStoredSession(): Boolean = !tokenStore.loadRefreshToken().isNullOrBlank()
 
     fun loadClientConfig(): DesktopOAuthClientConfig? {
-        val envId = System.getenv("ARCO_GOOGLE_CLIENT_ID")?.trim()
+        val envId = envProvider("ARCO_GOOGLE_CLIENT_ID")?.trim()
         if (!envId.isNullOrBlank()) {
-            val envSecret = System.getenv("ARCO_GOOGLE_CLIENT_SECRET")?.trim().orEmpty()
+            val envSecret = envProvider("ARCO_GOOGLE_CLIENT_SECRET")?.trim().orEmpty()
             return DesktopOAuthClientConfig(envId, envSecret)
         }
-        if (!clientConfigFile.exists() || clientConfigFile.length() == 0L) return null
-        return parseClientConfigJson(clientConfigFile.readText(Charsets.UTF_8))
+        if (clientConfigFile.exists() && clientConfigFile.length() > 0L) {
+            parseClientConfigJson(clientConfigFile.readText(Charsets.UTF_8))?.let { return it }
+        }
+        return bundledClientConfig?.takeIf { it.clientId.isNotBlank() }
     }
 
     fun saveClientConfigFromJson(rawJson: String): DesktopOAuthClientConfig {
@@ -355,8 +360,25 @@ class DesktopDriveAuthManager(
         private const val SCOPE_DRIVE = "https://www.googleapis.com/auth/drive"
         private const val SCOPE_APPDATA = "https://www.googleapis.com/auth/drive.appdata"
         private const val EXPIRY_SKEW_MS = 5L * 60L * 1000L
+        private const val BUNDLED_OAUTH_RESOURCE = "arco_desktop_oauth.properties"
 
         private val secureRandom = SecureRandom()
+
+        internal fun parseBundledProperties(props: Properties): DesktopOAuthClientConfig? {
+            val clientId = props.getProperty("client_id")?.trim().orEmpty()
+            if (clientId.isBlank()) return null
+            val clientSecret = props.getProperty("client_secret")?.trim().orEmpty()
+            return DesktopOAuthClientConfig(clientId, clientSecret)
+        }
+
+        internal fun loadBundledClientConfig(): DesktopOAuthClientConfig? = runCatching {
+            val stream = DesktopDriveAuthManager::class.java.classLoader
+                ?.getResourceAsStream(BUNDLED_OAUTH_RESOURCE)
+                ?: return null
+            stream.use { input ->
+                Properties().apply { load(input.reader(Charsets.UTF_8)) }
+            }.let(::parseBundledProperties)
+        }.getOrNull()
 
         fun generateCodeVerifier(): String = generateRandomUrlSafe(64)
 

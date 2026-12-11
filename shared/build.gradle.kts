@@ -1,5 +1,7 @@
 @file:OptIn(org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi::class)
 
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.android.kotlin.multiplatform.library)
@@ -8,6 +10,50 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     alias(libs.plugins.androidx.room)
+}
+
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) file.inputStream().use(::load)
+}
+
+fun resolveDesktopOAuthValue(envName: String, gradlePropName: String, localPropName: String): String =
+    System.getenv(envName)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: (findProperty(gradlePropName) as String?)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localProps.getProperty(localPropName)?.trim().orEmpty()
+
+val desktopOAuthClientId = resolveDesktopOAuthValue(
+    envName = "ARCO_GOOGLE_CLIENT_ID",
+    gradlePropName = "ARCO_GOOGLE_CLIENT_ID",
+    localPropName = "arco.google.clientId",
+)
+val desktopOAuthClientSecret = resolveDesktopOAuthValue(
+    envName = "ARCO_GOOGLE_CLIENT_SECRET",
+    gradlePropName = "ARCO_GOOGLE_CLIENT_SECRET",
+    localPropName = "arco.google.clientSecret",
+)
+
+val generatedDesktopOAuthDir = layout.buildDirectory.dir("generated/desktopOAuthResources")
+val generateDesktopOAuthResources = tasks.register("generateDesktopOAuthResources") {
+    inputs.property("clientId", desktopOAuthClientId)
+    inputs.property("clientSecret", desktopOAuthClientSecret)
+    outputs.dir(generatedDesktopOAuthDir)
+    doLast {
+        val outDir = generatedDesktopOAuthDir.get().asFile
+        outDir.mkdirs()
+        val outFile = outDir.resolve("arco_desktop_oauth.properties")
+        if (desktopOAuthClientId.isNotBlank()) {
+            val props = Properties().apply {
+                setProperty("client_id", desktopOAuthClientId)
+                if (desktopOAuthClientSecret.isNotBlank()) {
+                    setProperty("client_secret", desktopOAuthClientSecret)
+                }
+            }
+            outFile.outputStream().use { props.store(it, "Build-time Desktop OAuth defaults") }
+        } else if (outFile.exists()) {
+            outFile.delete()
+        }
+    }
 }
 
 kotlin {
@@ -63,6 +109,7 @@ kotlin {
             dependsOn(jvmCommonMain)
             // Share Bravura.otf and music_symbols.tflite directly from Android assets (single source of truth).
             resources.srcDir(rootProject.file("app/src/main/assets"))
+            resources.srcDir(generateDesktopOAuthResources)
             dependencies {
                 implementation(libs.sqlite.jdbc)
                 implementation(libs.pdfbox)
