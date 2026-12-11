@@ -431,7 +431,7 @@ class DesktopAppController(
 
     fun toggleDriveFolderFavorite(item: DriveItemEntity) {
         if (!item.isFolder) return
-        val key = "drive_${item.fileId}"
+        val key = FavoriteFolderEntity.driveKey(item.fileId)
         scope.launch {
             if (key in libraryState.favoriteKeys) {
                 driveDao.deleteFavoriteFolder(key)
@@ -455,10 +455,34 @@ class DesktopAppController(
         }
     }
 
+    fun togglePinnedDriveFolderFavorite(folder: PinnedFolderEntity) {
+        val key = FavoriteFolderEntity.driveKey(folder.folderId)
+        scope.launch {
+            if (key in libraryState.favoriteKeys) {
+                driveDao.deleteFavoriteFolder(key)
+                showLibraryInfo("Quitado de favoritos")
+            } else {
+                driveDao.upsertFavoriteFolder(
+                    FavoriteFolderEntity(
+                        key = key,
+                        isDrive = true,
+                        folderId = folder.folderId,
+                        rootId = folder.folderId,
+                        name = folder.name,
+                        parentName = "",
+                        resourceKey = folder.resourceKey,
+                        addedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+                showLibraryInfo("Añadido a favoritos: ${folder.name}")
+            }
+        }
+    }
+
     fun toggleLocalFolderFavorite(item: LocalBrowserItem) {
         if (!item.isFolder) return
         val crumb = libraryState.currentFolder as? FolderCrumb.Local ?: return
-        val key = "local_${crumb.treeUri}|${item.documentId}"
+        val key = FavoriteFolderEntity.localKey(crumb.treeUri, item.documentId)
         scope.launch {
             if (key in libraryState.favoriteKeys) {
                 driveDao.deleteFavoriteFolder(key)
@@ -477,6 +501,30 @@ class DesktopAppController(
                     ),
                 )
                 showLibraryInfo("Añadido a favoritos: ${item.name}")
+            }
+        }
+    }
+
+    fun toggleRootLocalFolderFavorite(folder: LocalFolderEntity) {
+        val key = FavoriteFolderEntity.localRootKey(folder.treeUri)
+        scope.launch {
+            if (key in libraryState.favoriteKeys) {
+                driveDao.deleteFavoriteFolder(key)
+                showLibraryInfo("Quitado de favoritos")
+            } else {
+                driveDao.upsertFavoriteFolder(
+                    FavoriteFolderEntity(
+                        key = key,
+                        isDrive = false,
+                        folderId = folder.treeUri,
+                        rootId = folder.treeUri,
+                        name = folder.name,
+                        parentName = "",
+                        resourceKey = null,
+                        addedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+                showLibraryInfo("Añadido a favoritos: ${folder.name}")
             }
         }
     }
