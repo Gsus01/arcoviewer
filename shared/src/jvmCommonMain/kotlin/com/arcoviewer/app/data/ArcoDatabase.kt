@@ -16,7 +16,7 @@ import androidx.sqlite.execSQL
         FavoriteFolderEntity::class,
         FolderScoreOrderEntity::class,
     ],
-    version = 4,
+    version = 6,
     exportSchema = true,
 )
 @ConstructedBy(ArcoDatabaseConstructor::class)
@@ -68,10 +68,29 @@ abstract class ArcoDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(connection: SQLiteConnection) {
+                connection.execSQL("ALTER TABLE `drive_items` ADD COLUMN `localEditSeq` INTEGER NOT NULL DEFAULT 0")
+                // Older versions could forget that a score had unsent strokes. An unknown md5 makes the next
+                // sync compare every score with Drive once and upload whatever is missing there.
+                connection.execSQL("UPDATE `drive_items` SET `localMd5` = '' WHERE `localMd5` IS NOT NULL")
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(connection: SQLiteConnection) {
+                // Same trick: 0.5.2 left the ink as annotations the Google Drive app does not show, so every
+                // score is looked at once more and those are rewritten.
+                connection.execSQL("UPDATE `drive_items` SET `localMd5` = '' WHERE `localMd5` IS NOT NULL")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
             MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
         )
     }
 }

@@ -31,6 +31,9 @@ import kotlin.math.sin
 
 class DesktopAppControllerTest {
 
+    // Like the real UI thread: the controller updates its state without locks.
+    private val singleThread get() = Dispatchers.Default.limitedParallelism(1)
+
     @Test
     fun fullLifecycleOpenAnnotateUndoHalfTurnAndPersistAcrossRestarts() = runBlocking {
         val dataDir = Files.createTempDirectory("arco_ctrl_data").toFile()
@@ -42,7 +45,7 @@ class DesktopAppControllerTest {
             createBlankPdf(pdf1, pages = 2)
             createBlankPdf(pdf2, pages = 1)
 
-            val ctrl = DesktopAppController(dataDir, cacheDir, uiDispatcher = Dispatchers.Default)
+            val ctrl = DesktopAppController(dataDir, cacheDir, uiDispatcher = singleThread)
             try {
                 // 1. Add local folder & navigate into it
                 ctrl.addLocalFolder(scoresDir)
@@ -74,7 +77,7 @@ class DesktopAppControllerTest {
                     size = 4f,
                     points = listOf(ArcoStrokePoint(100f, 150f), ArcoStrokePoint(300f, 180f)),
                 )
-                ctrl.commitAnnotations(0, listOf(stroke), emptyList(), listOf(stroke))
+                ctrl.editPage(0, added = DesktopPageAnnotations(strokes = listOf(stroke)))
                 assertTrue(ctrl.viewerStateWithAnnotations().hasCurrentPageAnnotations)
                 assertTrue(ctrl.viewerState.canUndo)
 
@@ -94,7 +97,7 @@ class DesktopAppControllerTest {
             }
 
             // 6. Restart a fresh controller instance and verify prefs & strokes persisted cleanly!
-            val restarted = DesktopAppController(dataDir, cacheDir, uiDispatcher = Dispatchers.Default)
+            val restarted = DesktopAppController(dataDir, cacheDir, uiDispatcher = singleThread)
             try {
                 assertEquals(ReadingMode.SINGLE_PAGE, restarted.viewerState.readingMode)
                 assertTrue(restarted.viewerState.halfPageTurnEnabled)
@@ -145,7 +148,7 @@ class DesktopAppControllerTest {
             // Simulate Swing EDT: commit annotation and immediately close twice on that exact single thread.
             withTimeout(3_000L) {
                 withContext(uiDispatcher) {
-                    ctrl.commitAnnotations(0, listOf(stroke), emptyList(), listOf(stroke))
+                    ctrl.editPage(0, added = DesktopPageAnnotations(strokes = listOf(stroke)))
                     ctrl.close()
                     ctrl.close()
                 }
@@ -172,7 +175,7 @@ class DesktopAppControllerTest {
         try {
             val pdf = File(scoresDir, "SlurTest.pdf")
             createBlankPdf(pdf, pages = 1)
-            val ctrl = DesktopAppController(dataDir, cacheDir, uiDispatcher = Dispatchers.Default)
+            val ctrl = DesktopAppController(dataDir, cacheDir, uiDispatcher = singleThread)
             try {
                 ctrl.openSingleLocalPdf(pdf)
                 waitUntil { ctrl.activeScreen == DesktopAppScreen.VIEWER && ctrl.renderedPages[0] != null }
@@ -198,7 +201,7 @@ class DesktopAppControllerTest {
                     size = 4f,
                     points = slurPoints,
                 )
-                ctrl.commitAnnotations(0, listOf(slurStroke), emptyList(), listOf(slurStroke))
+                ctrl.editPage(0, added = DesktopPageAnnotations(strokes = listOf(slurStroke)))
 
                 // Wait for 750ms grouping timeout + pure-Kotlin CNN recognition.
                 waitUntil(timeoutMs = 4_000L) {
@@ -231,7 +234,7 @@ class DesktopAppControllerTest {
             createBlankPdf(pdf1, pages = 1)
             createBlankPdf(pdf2, pages = 1)
 
-            val ctrl = DesktopAppController(dataDir, cacheDir, uiDispatcher = Dispatchers.Default)
+            val ctrl = DesktopAppController(dataDir, cacheDir, uiDispatcher = singleThread)
             try {
                 ctrl.addLocalFolder(scoresDir)
                 waitUntil { ctrl.libraryState.currentLocalItems.size == 2 }
@@ -274,7 +277,7 @@ class DesktopAppControllerTest {
             val pdf = File(scoresDir, "Sonata.pdf")
             createBlankPdf(pdf, pages = 5)
 
-            val ctrl = DesktopAppController(dataDir, cacheDir, uiDispatcher = Dispatchers.Default)
+            val ctrl = DesktopAppController(dataDir, cacheDir, uiDispatcher = singleThread)
             try {
                 ctrl.openSingleLocalPdf(pdf)
                 waitUntil { ctrl.activeScreen == DesktopAppScreen.VIEWER && ctrl.renderedPages[0] != null }
@@ -294,7 +297,7 @@ class DesktopAppControllerTest {
                     size = 4f,
                     points = listOf(ArcoStrokePoint(100f, 100f), ArcoStrokePoint(220f, 140f)),
                 )
-                ctrl.commitAnnotations(1, listOf(rightStroke), emptyList(), listOf(rightStroke))
+                ctrl.editPage(1, added = DesktopPageAnnotations(strokes = listOf(rightStroke)))
                 assertTrue(ctrl.viewerStateWithAnnotations().hasCurrentPageAnnotations)
                 ctrl.clearCurrentPage()
                 assertFalse(ctrl.viewerStateWithAnnotations().hasCurrentPageAnnotations)
@@ -319,7 +322,7 @@ class DesktopAppControllerTest {
             }
 
             // Restart and confirm PagesPerView.TWO persisted
-            val restarted = DesktopAppController(dataDir, cacheDir, uiDispatcher = Dispatchers.Default)
+            val restarted = DesktopAppController(dataDir, cacheDir, uiDispatcher = singleThread)
             try {
                 assertEquals(PagesPerView.TWO, restarted.viewerState.pagesPerView)
             } finally {
@@ -340,7 +343,7 @@ class DesktopAppControllerTest {
         try {
             createBlankPdf(File(scoresDir, "Concierto.pdf"), pages = 1)
 
-            val ctrl = DesktopAppController(dataDir, cacheDir, uiDispatcher = Dispatchers.Default)
+            val ctrl = DesktopAppController(dataDir, cacheDir, uiDispatcher = singleThread)
             try {
                 // 1. Root local folder: favorite -> open via favorite -> toggle off -> re-favorite -> remove cleans up
                 ctrl.addLocalFolder(scoresDir)

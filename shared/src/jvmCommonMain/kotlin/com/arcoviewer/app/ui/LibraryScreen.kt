@@ -130,6 +130,8 @@ data class LibraryUiState(
     val openingFileId: String? = null,
     val statusMessage: String? = null,
     val isErrorStatus: Boolean = false,
+    /** Scores with annotations that only exist on this device. */
+    val pendingUploads: List<DriveItemEntity> = emptyList(),
 ) {
     val currentFolder: FolderCrumb? get() = folderStack.lastOrNull()
     val isAtRoot: Boolean get() = folderStack.isEmpty()
@@ -166,6 +168,7 @@ fun LibraryScreen(
     onCommitCurrentFolderOrder: (List<String>) -> Unit,
     onSelectProgramScoreFromLibrary: (ProgramScoreEntry) -> Unit,
     onDismissMessage: () -> Unit,
+    onUploadPending: () -> Unit,
 ) {
     var addUrlDialogOpen by remember { mutableStateOf(false) }
     var orderPopupOpen by remember { mutableStateOf(false) }
@@ -232,6 +235,10 @@ fun LibraryScreen(
                 isError = state.isErrorStatus,
                 onDismiss = onDismissMessage,
             )
+        }
+
+        if (state.pendingUploads.isNotEmpty() && state.syncProgress == null) {
+            PendingUploadsBanner(state.pendingUploads, onUploadPending)
         }
 
         when (val folder = state.currentFolder) {
@@ -1335,6 +1342,38 @@ private fun StatusBanner(
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
         )
+    }
+}
+
+@Composable
+private fun PendingUploadsBanner(pending: List<DriveItemEntity>, onUpload: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0x33F59E0B),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
+                Text(
+                    text = if (pending.size == 1) {
+                        "«${pending.single().name}» tiene anotaciones sin subir a Drive"
+                    } else {
+                        "${pending.size} partituras tienen anotaciones sin subir a Drive"
+                    },
+                    color = Color(0xFFFDE68A),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                pending.firstNotNullOfOrNull { it.lastSyncError }?.let {
+                    Text(text = it, color = Color(0xFFFBBF24), style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            TextButton(onClick = onUpload) { Text("Subir ahora", color = Color(0xFFFBBF24)) }
+        }
     }
 }
 

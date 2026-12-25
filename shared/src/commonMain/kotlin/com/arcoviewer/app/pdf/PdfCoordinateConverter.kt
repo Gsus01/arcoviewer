@@ -55,6 +55,33 @@ object PdfCoordinateConverter {
         }
     }
 
+    /** Inverse of [canonicalToPdfPoint]. */
+    fun pdfToCanonicalPoint(
+        pdfX: Float,
+        pdfY: Float,
+        boxLowerLeftX: Float,
+        boxLowerLeftY: Float,
+        boxWidth: Float,
+        boxHeight: Float,
+        rotationDegrees: Int,
+    ): PdfPoint {
+        val rot = normalizeRotation(rotationDegrees)
+        val visW = visualWidth(boxWidth, boxHeight, rot).coerceAtLeast(1f)
+        val visH = visualHeight(boxWidth, boxHeight, rot).coerceAtLeast(1f)
+        val fx = (pdfX - boxLowerLeftX) / boxWidth.coerceAtLeast(1f)
+        val fy = (pdfY - boxLowerLeftY) / boxHeight.coerceAtLeast(1f)
+        val (u, v) = when (rot) {
+            90 -> fy to fx
+            180 -> (1f - fx) to fy
+            270 -> (1f - fy) to (1f - fx)
+            else -> fx to (1f - fy)
+        }
+        return PdfPoint(
+            x = u * CoordinateMapper.CANONICAL_PAGE_WIDTH,
+            y = v * CoordinateMapper.CANONICAL_PAGE_WIDTH * (visH / visW),
+        )
+    }
+
     fun canonicalSizeToPdfPoints(
         canonicalSize: Float,
         boxWidth: Float,

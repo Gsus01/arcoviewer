@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.IntentSender
 import android.util.Log
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.ClearTokenRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
@@ -35,6 +36,10 @@ class DriveAuthManager(private val context: Context) {
     }
 
     fun clearCachedToken() {
+        // Play Services keeps its own copy and would hand out the rejected token again.
+        cachedToken?.let { rejected ->
+            Identity.getAuthorizationClient(context).clearToken(ClearTokenRequest.builder().setToken(rejected).build())
+        }
         cachedToken = null
         tokenAcquiredAtMs = 0L
     }

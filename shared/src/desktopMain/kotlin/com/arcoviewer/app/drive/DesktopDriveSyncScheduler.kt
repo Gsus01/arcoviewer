@@ -20,7 +20,6 @@ class DesktopDriveSyncScheduler(
     private val auth: DesktopDriveAuthManager,
     private val syncEngine: DriveSyncEngine,
     private val retryDelayMs: Long = 30_000L,
-    private val onSyncResult: (fileId: String, result: SyncItemResult) -> Unit = { _, _ -> },
 ) {
     private val jobLock = Any()
     private var debounceJob: Job? = null
@@ -31,8 +30,8 @@ class DesktopDriveSyncScheduler(
             debounceJob?.cancel()
             debounceJob = scope.launch {
                 delay(delayMs)
-                val shouldRetry = flushPendingOnce()
-                if (shouldRetry) ensureRetryLoop()
+                // On its own, so that the next edit only restarts the wait and never cuts an upload short.
+                scope.launch { if (flushPendingOnce()) ensureRetryLoop() }
             }
         }
     }
@@ -67,7 +66,6 @@ class DesktopDriveSyncScheduler(
                 ArcoLog.w("ArcoSyncDesktop", "Unexpected sync failure for ${item.fileId}: ${err.message}")
                 SyncItemResult.Failed(err.message ?: "Error al sincronizar", isTransientNetwork = true)
             }
-            onSyncResult(item.fileId, res)
             when (res) {
                 is SyncItemResult.Failed -> {
                     if (res.isAuthError) {

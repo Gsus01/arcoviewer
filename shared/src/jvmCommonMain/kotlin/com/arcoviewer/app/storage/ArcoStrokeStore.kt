@@ -6,6 +6,8 @@ import com.arcoviewer.app.ink.InkToolState
 import com.arcoviewer.app.music.MusicSymbolAnnotation
 import com.arcoviewer.app.util.ArcoLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
@@ -14,7 +16,21 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
+
+/** What [ArcoStrokeStore.mergeDocument] found out about the two copies. */
+data class MergeOutcome(
+    /** The copy on this device gained or lost annotations. */
+    val localChanged: Boolean,
+    /** The other copy is missing something this device has. */
+    val remoteBehind: Boolean,
+)
+
+/** The bundle comes from a newer app version; overwriting it would destroy what we cannot read. */
+class NewerAnnotationFormatException :
+    Exception("Estas anotaciones se guardaron con una versión más nueva de ArcoViewer. Actualiza la app.")
 
 /**
  * Portable per-page stroke & musical-symbol store shared by Android and Desktop.
@@ -37,15 +53,110 @@ class ArcoStrokeStore(
     private fun symbolsFile(documentId: String, pageIndex: Int): File =
         File(docDir(documentId), "page_$pageIndex.syms.json")
 
+    private fun countersFile(documentId: String): File = File(docDir(documentId), "counters.json")
+
+    // Keyed by path so the viewer and the background upload worker share it across store instances.
+    private suspend fun <T> locked(documentId: String, block: suspend () -> T): T =
+        documentLocks.computeIfAbsent(docDir(documentId).absolutePath) { Mutex() }.withLock { block() }
+
+    /** Moves a file we cannot read out of the way instead of letting the next save overwrite it. */
+    private fun quarantine(file: File, err: Throwable) {
+        ArcoLog.e("ArcoStrokeStore", "Unreadable annotations kept aside: ${file.name}", err)
+        file.renameTo(File(file.parentFile, "unreadable_${System.currentTimeMillis()}_${file.name}"))
+    }
+
+    suspend fun loadDocument(documentId: String): DocumentAnnotations = locked(documentId) { readDocument(documentId) }
+
+    private suspend fun readDocument(documentId: String) = DocumentAnnotations(
+        strokes = loadAllPages(documentId),
+        symbols = loadAllPageSymbols(documentId),
+        counters = readCounters(documentId),
+    )
+
+    private suspend fun readCounters(documentId: String): Map<String, Int> = withContext(Dispatchers.IO) {
+        val file = countersFile(documentId)
+        if (!file.exists()) return@withContext emptyMap()
+        runCatching { json.decodeFromString<Map<String, Int>>(file.readText(Charsets.UTF_8)) }
+            .onFailure { quarantine(file, it) }
+            .getOrDefault(emptyMap())
+    }
+
+    private suspend fun writeCounters(documentId: String, counters: Map<String, Int>) = withContext(Dispatchers.IO) {
+        AtomicFileIO.writeBytesAtomic(countersFile(documentId), json.encodeToString(counters).toByteArray(Charsets.UTF_8))
+    }
+
+    /**
+     * Applies one user action to whatever is on disk right now. Taking only the difference, never the
+     * whole page, means a screen that has not caught up with a merge cannot wipe what the merge added.
+     */
+    suspend fun applyEdit(
+        documentId: String,
+        pageIndex: Int,
+        removedStrokes: List<ArcoStroke> = emptyList(),
+        addedStrokes: List<ArcoStroke> = emptyList(),
+        removedSymbols: List<MusicSymbolAnnotation> = emptyList(),
+        addedSymbols: List<MusicSymbolAnnotation> = emptyList(),
+    ) = locked(documentId) {
+        val strokes = loadPage(documentId, pageIndex).associateByTo(LinkedHashMap()) {
+            DocumentAnnotations.strokeId(pageIndex, it)
+        }
+        val symbols = loadPageSymbols(documentId, pageIndex).associateByTo(LinkedHashMap()) {
+            DocumentAnnotations.symbolId(pageIndex, it)
+        }
+        val before = readCounters(documentId)
+        val counters = before.toMutableMap()
+
+        fun <T> edit(onPage: LinkedHashMap<String, T>, removed: List<T>, added: List<T>, idOf: (Int, T) -> String) {
+            fun bump(id: String, present: Boolean) {
+                val current = counters[id] ?: if (id in onPage) 1 else 0
+                val next = DocumentAnnotations.nextCounter(current, present)
+                if (next > 1) counters[id] = next
+            }
+            for (item in removed) idOf(pageIndex, item).let { bump(it, present = false); onPage.remove(it) }
+            for (item in added) idOf(pageIndex, item).let { bump(it, present = true); onPage[it] = item }
+        }
+        edit(strokes, removedStrokes, addedStrokes, DocumentAnnotations::strokeId)
+        edit(symbols, removedSymbols, addedSymbols, DocumentAnnotations::symbolId)
+
+        if (counters != before) writeCounters(documentId, counters)
+        if (removedStrokes.isNotEmpty() || addedStrokes.isNotEmpty()) {
+            savePage(documentId, pageIndex, strokes.values.toList())
+        }
+        if (removedSymbols.isNotEmpty() || addedSymbols.isNotEmpty()) {
+            savePageSymbols(documentId, pageIndex, symbols.values.toList())
+        }
+    }
+
+    /** Folds another copy of the score into the one on disk. */
+    suspend fun mergeDocument(documentId: String, remote: DocumentAnnotations): MergeOutcome = locked(documentId) {
+        val local = readDocument(documentId)
+        val merged = local.mergedWith(remote)
+        if (merged.counters != local.counters) writeCounters(documentId, merged.counters)
+        for (page in local.strokes.keys + merged.strokes.keys) {
+            val next = merged.strokes[page].orEmpty()
+            if (next != local.strokes[page].orEmpty()) savePage(documentId, page, next)
+        }
+        for (page in local.symbols.keys + merged.symbols.keys) {
+            val next = merged.symbols[page].orEmpty()
+            if (next != local.symbols[page].orEmpty()) savePageSymbols(documentId, page, next)
+        }
+        val versions = merged.versions()
+        MergeOutcome(
+            localChanged = versions != local.versions(),
+            remoteBehind = versions != remote.versions(),
+        )
+    }
+
     suspend fun loadPageSymbols(documentId: String, pageIndex: Int): List<MusicSymbolAnnotation> =
         withContext(Dispatchers.IO) {
             val file = symbolsFile(documentId, pageIndex)
             if (!file.exists() || file.length() == 0L) return@withContext emptyList()
             runCatching {
                 json.decodeFromString<List<MusicSymbolAnnotation>>(file.readText(Charsets.UTF_8))
-            }.getOrDefault(emptyList())
+            }.onFailure { quarantine(file, it) }.getOrDefault(emptyList())
         }
 
+    /** Replaces the whole page without tracking erasures; user edits go through [applyEdit]. */
     suspend fun savePageSymbols(
         documentId: String,
         pageIndex: Int,
@@ -92,121 +203,83 @@ class ArcoStrokeStore(
         result
     }
 
-    suspend fun hasAnyLocalStrokes(documentId: String): Boolean = withContext(Dispatchers.IO) {
-        val dir = docDir(documentId)
-        dir.listFiles { f ->
-            f.isFile && f.name.startsWith("page_") &&
-                (f.name.endsWith(".arco") || f.name.endsWith(".syms.json")) &&
-                f.length() > 0L
-        }?.isNotEmpty() == true
-    }
-
-    /**
-     * Packs all page strokes (normalized to portable v2 binary format) and `.syms.json` files
-     * into one compact binary blob for Google Drive `appDataFolder` backup.
-     */
-    suspend fun exportDocumentBundle(documentId: String): ByteArray = withContext(Dispatchers.IO) {
-        val allPages = loadAllPages(documentId).toSortedMap()
-        val allSymbols = loadAllPageSymbols(documentId).toSortedMap()
-
+    /** Packs a whole score into the compact binary blob embedded in Drive PDFs and private backups. */
+    fun encodeBundle(document: DocumentAnnotations): ByteArray {
         val baos = ByteArrayOutputStream()
         DataOutputStream(baos).use { out ->
+            fun writeBlob(bytes: ByteArray) {
+                out.writeInt(bytes.size)
+                out.write(bytes)
+            }
             out.writeInt(BUNDLE_MAGIC)
-            out.writeInt(BUNDLE_VERSION_V2)
-            out.writeInt(allPages.size)
-            for ((idx, strokes) in allPages) {
-                val bytes = encodePageV2(strokes)
+            out.writeInt(BUNDLE_VERSION_V3)
+            out.writeInt(document.strokes.size)
+            for ((idx, strokes) in document.strokes.toSortedMap()) {
                 out.writeInt(idx)
-                out.writeInt(bytes.size)
-                out.write(bytes)
+                writeBlob(encodePageV2(strokes))
             }
-            out.writeInt(allSymbols.size)
-            for ((idx, syms) in allSymbols) {
-                val bytes = json.encodeToString(syms).toByteArray(Charsets.UTF_8)
+            out.writeInt(document.symbols.size)
+            for ((idx, syms) in document.symbols.toSortedMap()) {
                 out.writeInt(idx)
-                out.writeInt(bytes.size)
-                out.write(bytes)
+                writeBlob(json.encodeToString(syms).toByteArray(Charsets.UTF_8))
             }
+            writeBlob(json.encodeToString(document.counters).toByteArray(Charsets.UTF_8))
         }
-        baos.toByteArray()
+        return baos.toByteArray()
     }
 
     /**
-     * Validates the entire bundle in memory before writing anything to disk.
-     * Refuses to write unreadable legacy v1 pages when [legacyV1Decoder] is absent (Desktop),
-     * preventing Desktop from silently dropping Android v1 strokes and overwriting Drive backups.
+     * Reads any bundle version, or returns null when it is damaged or holds legacy v1 pages that
+     * only Android can decode ([legacyV1Decoder]).
      */
-    suspend fun importDocumentBundle(documentId: String, bundleBytes: ByteArray): Boolean = withContext(Dispatchers.IO) {
-        if (bundleBytes.isEmpty()) return@withContext false
-        runCatching {
-            val parsedPages = mutableListOf<Pair<Int, ByteArray>>()
-            val parsedSymbols = mutableListOf<Pair<Int, ByteArray>>()
-
-            DataInputStream(ByteArrayInputStream(bundleBytes)).use { input ->
-                val magic = input.readInt()
-                val version = input.readInt()
-                if (magic != BUNDLE_MAGIC || (version != BUNDLE_VERSION_V1 && version != BUNDLE_VERSION_V2)) {
-                    return@use false
-                }
-
-                val pageCount = input.readInt()
-                if (pageCount !in 0..MAX_PAGES_PER_BUNDLE) return@use false
-
-                for (i in 0 until pageCount) {
-                    val pageIndex = input.readInt()
-                    val len = input.readInt()
-                    if (pageIndex < 0 || len !in 1..min(MAX_PAGE_BLOB_BYTES, input.available())) {
-                        return@use false
-                    }
-                    val bytes = ByteArray(len)
-                    input.readFully(bytes)
-
-                    val pageVersion = peekPageFormatVersion(bytes) ?: return@use false
-                    val normalizedBytes = when (pageVersion) {
-                        FORMAT_VERSION_V2 -> bytes
-                        FORMAT_VERSION_V1 -> {
-                            if (legacyV1Decoder == null) {
-                                ArcoLog.w(
-                                    "ArcoStrokeStore",
-                                    "Skipping import of legacy v1 bundle for $documentId on Desktop: open and sync once on Android to upgrade to portable v2.",
-                                )
-                                return@use false
-                            }
-                            val decoded = decodePageBytes(bytes)
-                            encodePageV2(decoded)
-                        }
-                        else -> return@use false
-                    }
-                    parsedPages.add(pageIndex to normalizedBytes)
-                }
-
-                if (version >= BUNDLE_VERSION_V2) {
-                    val symPageCount = input.readInt()
-                    if (symPageCount !in 0..MAX_PAGES_PER_BUNDLE) return@use false
-                    for (i in 0 until symPageCount) {
-                        val pageIndex = input.readInt()
-                        val len = input.readInt()
-                        if (pageIndex < 0 || len !in 1..min(MAX_SYMBOL_BLOB_BYTES, input.available())) {
-                            return@use false
-                        }
-                        val bytes = ByteArray(len)
-                        input.readFully(bytes)
-                        parsedSymbols.add(pageIndex to bytes)
-                    }
-                }
-                true
-            }.also { valid ->
-                if (valid) {
-                    val dir = docDir(documentId).apply { mkdirs() }
-                    for ((pageIndex, bytes) in parsedPages) {
-                        AtomicFileIO.writeBytesAtomic(File(dir, "page_$pageIndex.arco"), bytes)
-                    }
-                    for ((pageIndex, bytes) in parsedSymbols) {
-                        AtomicFileIO.writeBytesAtomic(File(dir, "page_$pageIndex.syms.json"), bytes)
-                    }
+    fun decodeBundle(bundleBytes: ByteArray): DocumentAnnotations? = try {
+        DataInputStream(ByteArrayInputStream(bundleBytes)).use { input ->
+            fun readBlob(maxBytes: Int): ByteArray {
+                val len = input.readInt()
+                require(len in 1..min(maxBytes, input.available())) { "Bad blob length $len" }
+                return ByteArray(len).also(input::readFully)
+            }
+            fun <T> readPages(decode: () -> T): Map<Int, T> {
+                val count = input.readInt()
+                require(count in 0..MAX_PAGES_PER_BUNDLE) { "Bad page count $count" }
+                return (0 until count).associate {
+                    val page = input.readInt()
+                    require(page >= 0) { "Bad page index $page" }
+                    page to decode()
                 }
             }
-        }.getOrDefault(false)
+
+            require(input.readInt() == BUNDLE_MAGIC) { "Not an ArcoViewer bundle" }
+            val version = input.readInt()
+            if (version > BUNDLE_VERSION_V3) throw NewerAnnotationFormatException()
+            require(version >= BUNDLE_VERSION_V1) { "Bad bundle version $version" }
+
+            val strokes = readPages {
+                DataInputStream(ByteArrayInputStream(readBlob(MAX_PAGE_BLOB_BYTES))).use(::decodePageStream)
+            }
+            val symbols = if (version >= BUNDLE_VERSION_V2) {
+                readPages {
+                    json.decodeFromString<List<MusicSymbolAnnotation>>(readBlob(MAX_SYMBOL_BLOB_BYTES).toString(Charsets.UTF_8))
+                }
+            } else {
+                emptyMap()
+            }
+            val counters = if (version >= BUNDLE_VERSION_V3) {
+                json.decodeFromString<Map<String, Int>>(readBlob(MAX_SYMBOL_BLOB_BYTES).toString(Charsets.UTF_8))
+            } else {
+                emptyMap()
+            }
+            DocumentAnnotations(
+                strokes = strokes.filterValues { it.isNotEmpty() },
+                symbols = symbols.filterValues { it.isNotEmpty() },
+                counters = counters,
+            )
+        }
+    } catch (newer: NewerAnnotationFormatException) {
+        throw newer
+    } catch (err: Exception) {
+        ArcoLog.w("ArcoStrokeStore", "Unreadable annotation bundle: ${err.message}")
+        null
     }
 
     suspend fun loadPage(documentId: String, pageIndex: Int): List<ArcoStroke> = withContext(Dispatchers.IO) {
@@ -216,9 +289,10 @@ class ArcoStrokeStore(
             DataInputStream(FileInputStream(file).buffered()).use { input ->
                 decodePageStream(input)
             }
-        }.getOrDefault(emptyList())
+        }.onFailure { quarantine(file, it) }.getOrDefault(emptyList())
     }
 
+    /** Replaces the whole page without tracking erasures; user edits go through [applyEdit]. */
     suspend fun savePage(documentId: String, pageIndex: Int, strokes: List<ArcoStroke>) = withContext(Dispatchers.IO) {
         val target = pageFile(documentId, pageIndex)
         if (strokes.isEmpty()) {
@@ -256,24 +330,15 @@ class ArcoStrokeStore(
             DataInputStream(ByteArrayInputStream(bytes)).use { decodePageStream(it) }
         }.getOrDefault(emptyList())
 
-    private fun peekPageFormatVersion(bytes: ByteArray): Int? {
-        if (bytes.size < 8) return null
-        return runCatching {
-            DataInputStream(ByteArrayInputStream(bytes)).use { input ->
-                if (input.readInt() != MAGIC) null else input.readInt()
-            }
-        }.getOrNull()
-    }
-
     private fun decodePageStream(input: DataInputStream): List<ArcoStroke> {
         val magic = input.readInt()
         val version = input.readInt()
-        if (magic != MAGIC) return emptyList()
+        require(magic == MAGIC) { "Not an ArcoViewer page" }
 
         return when (version) {
             FORMAT_VERSION_V2 -> {
                 val count = input.readInt()
-                if (count !in 0..MAX_STROKES_PER_PAGE) return emptyList()
+                require(count in 0..MAX_STROKES_PER_PAGE) { "Bad stroke count $count" }
                 val strokes = ArrayList<ArcoStroke>(min(count, 1024))
                 for (i in 0 until count) {
                     val familyCode = input.readInt()
@@ -281,7 +346,7 @@ class ArcoStrokeStore(
                     val rawSize = input.readFloat()
                     val rawEpsilon = input.readFloat()
                     val ptCount = input.readInt()
-                    if (ptCount !in 0..MAX_POINTS_PER_STROKE) return emptyList()
+                    require(ptCount in 0..MAX_POINTS_PER_STROKE) { "Bad point count $ptCount" }
 
                     val points = ArrayList<ArcoStrokePoint>(min(ptCount, 1024))
                     var allValid = rawSize.isFinite() && rawSize > 0f && rawEpsilon.isFinite()
@@ -310,9 +375,9 @@ class ArcoStrokeStore(
                 strokes
             }
             FORMAT_VERSION_V1 -> {
-                val decoder = legacyV1Decoder ?: return emptyList()
+                val decoder = requireNotNull(legacyV1Decoder) { "Legacy v1 page: open it once on Android to upgrade it" }
                 val count = input.readInt()
-                if (count !in 0..MAX_STROKES_PER_PAGE) return emptyList()
+                require(count in 0..MAX_STROKES_PER_PAGE) { "Bad stroke count $count" }
                 val strokes = ArrayList<ArcoStroke>(min(count, 1024))
                 for (i in 0 until count) {
                     val familyCode = input.readInt()
@@ -320,14 +385,14 @@ class ArcoStrokeStore(
                     val size = input.readFloat()
                     val epsilon = input.readFloat()
                     val byteLen = input.readInt()
-                    if (byteLen !in 1..MAX_V1_STROKE_BYTES) return emptyList()
+                    require(byteLen in 1..MAX_V1_STROKE_BYTES) { "Bad stroke length $byteLen" }
                     val bytes = ByteArray(byteLen)
                     input.readFully(bytes)
                     decoder(familyCode, colorArgb, size, epsilon, bytes)?.let { strokes.add(it) }
                 }
                 strokes
             }
-            else -> emptyList()
+            else -> error("Unsupported page version $version")
         }
     }
 
@@ -338,6 +403,8 @@ class ArcoStrokeStore(
         const val FORMAT_VERSION_V2 = 2
         const val BUNDLE_VERSION_V1 = 1
         const val BUNDLE_VERSION_V2 = 2
+        const val BUNDLE_VERSION_V3 = 3
+        private val documentLocks = ConcurrentHashMap<String, Mutex>()
         private const val MAX_PAGES_PER_BUNDLE = 2000
         private const val MAX_PAGE_BLOB_BYTES = 10_000_000
         private const val MAX_SYMBOL_BLOB_BYTES = 5_000_000

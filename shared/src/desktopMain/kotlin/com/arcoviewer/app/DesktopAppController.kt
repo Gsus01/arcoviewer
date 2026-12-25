@@ -35,8 +35,10 @@ import com.arcoviewer.app.pdf.DesktopRenderedPage
 import com.arcoviewer.app.pdf.PagesPerView
 import com.arcoviewer.app.pdf.ReadingMode
 import com.arcoviewer.app.pdf.SpreadNavigation
+import com.arcoviewer.app.storage.AnnotationWriter
 import com.arcoviewer.app.storage.ArcoStrokeStore
 import com.arcoviewer.app.storage.AtomicFileIO
+import com.arcoviewer.app.storage.DocumentAnnotations
 import com.arcoviewer.app.storage.DesktopAppDirs
 import com.arcoviewer.app.storage.DesktopLocalFolderBrowser
 import com.arcoviewer.app.storage.LocalBrowserItem
@@ -66,8 +68,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.Closeable
 import java.io.File
-import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
@@ -93,7 +93,8 @@ private data class DesktopActiveProgram(
     val entries: List<ProgramScoreEntry> = emptyList(),
 )
 
-private data class DesktopPageAnnotations(
+/** Part of a page's annotations: what an edit removed or added. */
+data class DesktopPageAnnotations(
     val strokes: List<ArcoStroke> = emptyList(),
     val symbols: List<MusicSymbolAnnotation> = emptyList(),
 )
@@ -129,14 +130,16 @@ class DesktopAppController(
     private val pdfBackend = DesktopPdfAnnotationBackend(symbolRenderer)
     private val driveApi = DriveApiClient()
     val driveAuth: DesktopDriveAuthManager = DesktopDriveAuthManager(dataDir)
-    private val driveRepository = DriveRepository(dataDir, driveDao, strokeStore, pdfBackend, driveApi)
     private val driveSyncEngine = DriveSyncEngine(dataDir, cacheDir, driveDao, strokeStore, pdfBackend, driveApi)
+    private val driveRepository = DriveRepository(driveDao, driveSyncEngine, driveApi)
+    // Off the UI thread, so that close() can wait for the last writes from it.
+    private val writerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val annotationWriter = AnnotationWriter(strokeStore, driveDao, writerScope)
     private val syncScheduler = DesktopDriveSyncScheduler(
         scope = scope,
         dao = driveDao,
         auth = driveAuth,
         syncEngine = driveSyncEngine,
-        onSyncResult = ::handleBackgroundSyncResult,
     )
     private val symbolRecognizer = DesktopMusicSymbolRecognizer()
     val viewportController = DesktopCanvasViewportController()
@@ -146,8 +149,7 @@ class DesktopAppController(
     private var openDocumentSeq = 0L
     private val pageLoadJobs = mutableListOf<Job>()
     private val inFlightPages = mutableSetOf<String>()
-    private val saveJobs = ConcurrentHashMap<String, Job>()
-    private val saveMutexes = ConcurrentHashMap<String, Mutex>()
+    private var editCount = 0
     private val closed = AtomicBoolean(false)
     private val prefsMutex = Mutex()
     private var prefsSaveJob: Job? = null
@@ -185,6 +187,9 @@ class DesktopAppController(
             toolState = InkToolState(allowFingerDrawing = false),
         )
         observeLibraryData()
+        scope.launch {
+            driveSyncEngine.results.collect { (fileId, result) -> handleSyncResult(fileId, result) }
+        }
         attemptSilentDriveSignIn()
     }
 
@@ -249,6 +254,11 @@ class DesktopAppController(
         scope.launch {
             driveDao.observeFavoriteFolders().collect { favs ->
                 libraryState = libraryState.copy(favoriteFolders = favs)
+            }
+        }
+        scope.launch {
+            driveDao.observePendingSyncItems().collect { pending ->
+                libraryState = libraryState.copy(pendingUploads = pending)
             }
         }
     }
@@ -669,40 +679,28 @@ class DesktopAppController(
 
     fun syncDriveFolderOffline(folderId: String, rootFolderId: String, resourceKey: String? = null) {
         withDriveToken { token ->
-            saveJobs.values.toList().forEach { it.join() }
-            val pendingItems = driveDao.getPendingSyncItems()
-            var uploadedCount = 0
-            for (pending in pendingItems) {
-                val res = driveSyncEngine.syncItem(token, pending.fileId)
-                handleBackgroundSyncResult(pending.fileId, res)
-                if (res is SyncItemResult.SyncedPdf ||
-                    res is SyncItemResult.ConflictMergedPdf ||
-                    res is SyncItemResult.SyncedReadOnlyBackup
-                ) {
-                    uploadedCount++
+            annotationWriter.awaitIdle()
+            val summary = try {
+                driveRepository.syncFolderTreeOffline(
+                    accessToken = token,
+                    folderId = folderId,
+                    rootFolderId = rootFolderId,
+                    resourceKey = resourceKey,
+                ) { progress ->
+                    libraryState = libraryState.copy(syncProgress = progress)
                 }
+            } finally {
+                libraryState = libraryState.copy(syncProgress = null)
             }
-            val downloaded = driveRepository.syncFolderTreeOffline(
-                accessToken = token,
-                folderId = folderId,
-                rootFolderId = rootFolderId,
-                resourceKey = resourceKey,
-            ) { progress ->
-                libraryState = libraryState.copy(syncProgress = progress)
-            }
-            libraryState = libraryState.copy(syncProgress = null)
-            showLibraryInfo(
-                when {
-                    uploadedCount > 0 && downloaded > 0 ->
-                        "Subidas $uploadedCount anotaciones y descargadas $downloaded partituras"
-                    uploadedCount > 0 ->
-                        "Subidas $uploadedCount partituras con anotaciones"
-                    downloaded > 0 ->
-                        "Descargadas $downloaded partituras para uso offline"
-                    else ->
-                        "Todo actualizado para uso offline"
-                },
-            )
+            if (summary.isAuthError) driveAuth.clearCachedToken()
+            if (summary.failedNames.isEmpty()) showLibraryInfo(summary.message()) else setLibraryError(summary.message())
+        }
+    }
+
+    fun uploadPending() {
+        withDriveToken {
+            annotationWriter.awaitIdle()
+            syncScheduler.scheduleUpload(delayMs = 0L)
         }
     }
 
@@ -830,18 +828,21 @@ class DesktopAppController(
     private fun openDriveScore(item: DriveItemEntity, programEntryId: String?) {
         scope.launch {
             libraryState = libraryState.copy(openingFileId = item.fileId)
-            val silentToken = (driveAuth.authorizeSilently() as? DesktopAuthOutcome.Authorized)?.accessToken
+            val latest = driveDao.getItem(item.fileId) ?: item
+            // A score that is already here opens without waiting for the network, not even for the session.
+            val isCached = latest.localPath?.let { File(it).length() > 0L } == true
+            val silentToken = if (isCached) null else silentToken()
             try {
-                val file = driveRepository.ensureFileDownloaded(silentToken, item)
+                val file = driveRepository.ensureFileDownloaded(silentToken, latest)
                 libraryState = libraryState.copy(openingFileId = null)
-                openDrivePdfFile(item, file, programEntryId)
+                openDrivePdfFile(latest, file, programEntryId)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: IllegalStateException) {
                 libraryState = libraryState.copy(openingFileId = null)
                 withDriveToken { token ->
-                    val file = driveRepository.ensureFileDownloaded(token, item)
-                    openDrivePdfFile(item, file, programEntryId)
+                    val file = driveRepository.ensureFileDownloaded(token, latest)
+                    openDrivePdfFile(latest, file, programEntryId)
                 }
             } catch (err: Exception) {
                 libraryState = libraryState.copy(openingFileId = null)
@@ -849,6 +850,9 @@ class DesktopAppController(
             }
         }
     }
+
+    private suspend fun silentToken(): String? =
+        (driveAuth.authorizeSilently() as? DesktopAuthOutcome.Authorized)?.accessToken
 
     private fun openLocalPdfFile(file: File, programEntryId: String?) {
         val seq = ++openDocumentSeq
@@ -860,7 +864,19 @@ class DesktopAppController(
                     ctrl.close()
                     return@launch
                 }
-                activateController(ctrl, driveFileId = null, driveCanEdit = null, driveHasPendingSync = false, programEntryId = programEntryId)
+                val annotations = loadSavedAnnotations(ctrl.documentId)
+                if (seq != openDocumentSeq) {
+                    ctrl.close()
+                    return@launch
+                }
+                activateController(
+                    newController = ctrl,
+                    annotations = annotations,
+                    driveFileId = null,
+                    driveCanEdit = null,
+                    driveHasPendingSync = false,
+                    programEntryId = programEntryId,
+                )
                 activeScreen = DesktopAppScreen.VIEWER
             } catch (ce: CancellationException) {
                 throw ce
@@ -877,71 +893,67 @@ class DesktopAppController(
         openDocumentJob?.cancel()
         openDocumentJob = scope.launch {
             val latestItem = driveDao.getItem(item.fileId) ?: item
+            suspend fun open() = DesktopPdfDocumentController.openFile(
+                file = file,
+                documentIdOverride = "drive_${latestItem.fileId}",
+                titleOverride = latestItem.name,
+            )
             try {
-                val ctrl = DesktopPdfDocumentController.openFile(
-                    file = file,
-                    documentIdOverride = "drive_${latestItem.fileId}",
-                    titleOverride = latestItem.name,
-                )
+                val ctrl = try {
+                    open()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Exception) {
+                    // A damaged copy is only replaced once a good one is here; it may be all there is offline.
+                    driveSyncEngine.download(silentToken() ?: throw err, latestItem.fileId)
+                    open()
+                }
+                val annotations = loadSavedAnnotations(ctrl.documentId)
                 if (seq != openDocumentSeq) {
                     ctrl.close()
                     return@launch
                 }
                 activateController(
                     newController = ctrl,
+                    annotations = annotations,
                     driveFileId = latestItem.fileId,
                     driveCanEdit = latestItem.canEdit,
                     driveHasPendingSync = latestItem.hasPendingSync,
                     programEntryId = programEntryId,
                 )
                 activeScreen = DesktopAppScreen.VIEWER
-                if (!latestItem.canEdit) {
-                    tryRestoreAnnotationBackup(latestItem.fileId, isEditable = false)
-                } else if (latestItem.hasPendingSync) {
-                    syncDriveFileNow(latestItem.fileId, interactive = false)
-                } else {
-                    tryRestoreAnnotationBackup(latestItem.fileId, isEditable = true)
-                }
+                syncDriveFileNow(latestItem.fileId, interactive = false)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Exception) {
-                if (err is IOException) {
-                    withContext(Dispatchers.IO) {
-                        if (file.exists()) file.delete()
-                        driveDao.updateLocalCache(latestItem.fileId, null, null, 0L)
-                    }
-                }
                 if (seq == openDocumentSeq) {
-                    setLibraryError(err.message ?: "PDF dañado; vuelve a pulsar para re-descargar.")
+                    setLibraryError(err.message ?: "No se pudo abrir la partitura.")
                 }
             }
         }
     }
 
-    private fun tryRestoreAnnotationBackup(fileId: String, isEditable: Boolean) {
-        scope.launch {
-            val auth = driveAuth.authorizeSilently() as? DesktopAuthOutcome.Authorized ?: return@launch
-            val restored = driveSyncEngine.restoreAnnotationBackupIfNeeded(auth.accessToken, fileId)
-            if (restored && viewerState.driveFileId == fileId) {
-                if (isEditable) {
-                    reloadCurrentDrivePdfBase(fileId)
-                }
-                val allStrokes = strokeStore.loadAllPages("drive_$fileId")
-                val allSymbols = strokeStore.loadAllPageSymbols("drive_$fileId")
-                if (viewerState.driveFileId == fileId && (allStrokes.isNotEmpty() || allSymbols.isNotEmpty())) {
-                    strokesByPage = strokesByPage + allStrokes
-                    viewerState = viewerState.copy(
-                        symbolsByPage = viewerState.symbolsByPage + allSymbols,
-                        driveSyncStatus = DriveSyncStatus.SYNCED,
-                        driveSyncMessage = if (isEditable) "Anotaciones sincronizadas" else "Anotaciones privadas restauradas",
-                    )
-                }
-            }
+    private suspend fun loadSavedAnnotations(documentId: String): DocumentAnnotations {
+        annotationWriter.awaitIdle()
+        return strokeStore.loadDocument(documentId)
+    }
+
+    /** Shows what a sync merged into the open score. */
+    private suspend fun reloadAnnotations(documentId: String) {
+        while (viewerState.documentId == documentId) {
+            val editsBefore = editCount
+            val annotations = loadSavedAnnotations(documentId)
+            if (viewerState.documentId != documentId) return
+            // Something was drawn while reading: what we read may lack it, so read again.
+            if (editCount != editsBefore) continue
+            strokesByPage = annotations.strokes
+            viewerState = viewerState.copy(symbolsByPage = annotations.symbols)
+            return
         }
     }
 
     private suspend fun reloadCurrentDrivePdfBase(fileId: String) {
-        val baseFile = driveRepository.localCacheFile(fileId)
+        val baseFile = driveSyncEngine.localCacheFile(fileId)
         if (!baseFile.exists() || baseFile.length() == 0L || viewerState.driveFileId != fileId) return
         val reopened = runCatching {
             DesktopPdfDocumentController.openFile(
@@ -954,14 +966,20 @@ class DesktopAppController(
             reopened.close()
             return
         }
+        // Drawn before the switch so the page never goes blank in front of whoever is playing.
+        val visiblePages = currentVisiblePageIndices().filter { it < reopened.pageCount }
+            .mapNotNull { page -> reopened.renderPage(page, RENDER_WIDTH_PX)?.let { page to it } }.toMap()
+        if (viewerState.driveFileId != fileId) {
+            reopened.close()
+            return
+        }
         cancelPageLoadJobs()
         pdfController?.close()
         pdfController = reopened
         val clamped = viewerState.pageIndex.coerceIn(0, (reopened.pageCount - 1).coerceAtLeast(0))
-        renderedPages = emptyMap()
+        renderedPages = visiblePages
         viewerState = viewerState.copy(
             pageIndex = clamped,
-            halfTurnStep = 0,
             pageCount = reopened.pageCount,
             pageDimensions = reopened.pageDimensions,
         )
@@ -970,6 +988,7 @@ class DesktopAppController(
 
     private fun activateController(
         newController: DesktopPdfDocumentController,
+        annotations: DocumentAnnotations,
         driveFileId: String?,
         driveCanEdit: Boolean?,
         driveHasPendingSync: Boolean,
@@ -983,7 +1002,7 @@ class DesktopAppController(
 
         val prog = if (programEntryId != null) activeProgram else null
         renderedPages = emptyMap()
-        strokesByPage = emptyMap()
+        strokesByPage = annotations.strokes
         viewerState = viewerState.copy(
             documentId = newController.documentId,
             title = cleanPdfTitle(newController.title),
@@ -998,7 +1017,7 @@ class DesktopAppController(
             halfTurnStep = 0,
             pageCount = newController.pageCount,
             pageDimensions = newController.pageDimensions,
-            symbolsByPage = emptyMap(),
+            symbolsByPage = annotations.symbols,
             canUndo = false,
             canRedo = false,
             cropFitted = false,
@@ -1058,31 +1077,16 @@ class DesktopAppController(
     fun ensurePageLoaded(pageIndex: Int) {
         val doc = pdfController ?: return
         if (pageIndex !in 0 until doc.pageCount) return
-        val hasBitmap = renderedPages.containsKey(pageIndex)
-        val hasStrokes = strokesByPage.containsKey(pageIndex)
-        val hasSymbols = viewerState.symbolsByPage.containsKey(pageIndex)
-        if (hasBitmap && hasStrokes && hasSymbols) return
+        if (renderedPages.containsKey(pageIndex)) return
         val docId = doc.documentId
         val flightKey = "$docId:$pageIndex"
         if (!inFlightPages.add(flightKey)) return
 
         val job = scope.launch {
             try {
-                val rendered = if (hasBitmap) renderedPages[pageIndex] else doc.renderPage(pageIndex, RENDER_WIDTH_PX)
-                val strokes = if (hasStrokes) strokesByPage[pageIndex].orEmpty() else strokeStore.loadPage(docId, pageIndex)
-                val symbols = if (hasSymbols) viewerState.symbolsByPage[pageIndex].orEmpty() else strokeStore.loadPageSymbols(docId, pageIndex)
-
-                if (pdfController !== doc) return@launch
-
-                if (rendered != null) {
-                    renderedPages = prunePageCache(renderedPages + (pageIndex to rendered), viewerState.pageIndex)
-                }
-                if (!strokesByPage.containsKey(pageIndex)) {
-                    strokesByPage = strokesByPage + (pageIndex to strokes)
-                }
-                if (!viewerState.symbolsByPage.containsKey(pageIndex)) {
-                    viewerState = viewerState.copy(symbolsByPage = viewerState.symbolsByPage + (pageIndex to symbols))
-                }
+                val rendered = doc.renderPage(pageIndex, RENDER_WIDTH_PX)
+                if (pdfController !== doc || rendered == null) return@launch
+                renderedPages = prunePageCache(renderedPages + (pageIndex to rendered), viewerState.pageIndex)
             } finally {
                 inFlightPages.remove(flightKey)
             }
@@ -1103,32 +1107,53 @@ class DesktopAppController(
             .associate { it.key to it.value }
     }
 
-    fun commitAnnotations(
+    /** Every change to a page goes through here: drawing, erasing, undo, clear and recognised symbols. */
+    fun editPage(
         pageIndex: Int,
-        newStrokes: List<ArcoStroke>,
-        newSymbols: List<MusicSymbolAnnotation>,
-        newlyAddedStrokes: List<ArcoStroke>,
+        removed: DesktopPageAnnotations = DesktopPageAnnotations(),
+        added: DesktopPageAnnotations = DesktopPageAnnotations(),
+        recordHistory: Boolean = true,
     ) {
-        val prev = DesktopPageAnnotations(
-            strokes = strokesByPage[pageIndex].orEmpty(),
-            symbols = viewerState.symbolsByPage[pageIndex].orEmpty(),
-        )
-        val next = DesktopPageAnnotations(strokes = newStrokes, symbols = newSymbols)
-        history.record(pageIndex, prev, next)
-        strokesByPage = strokesByPage + (pageIndex to newStrokes)
+        val docId = pdfController?.documentId ?: return
+        editCount++
+        if (recordHistory) history.record(pageIndex, before = removed, after = added)
+
+        val goneStrokes = removed.strokes.mapTo(HashSet()) { DocumentAnnotations.strokeId(pageIndex, it) }
+        val goneSymbols = removed.symbols.mapTo(HashSet()) { it.id }
+        val strokes = strokesByPage[pageIndex].orEmpty()
+            .filterNot { goneStrokes.isNotEmpty() && DocumentAnnotations.strokeId(pageIndex, it) in goneStrokes }
+        val symbols = viewerState.symbolsByPage[pageIndex].orEmpty().filterNot { it.id in goneSymbols }
+        strokesByPage = strokesByPage + (pageIndex to strokes + added.strokes)
+        val isDriveScore = viewerState.driveFileId != null
         viewerState = viewerState.copy(
-            symbolsByPage = viewerState.symbolsByPage + (pageIndex to newSymbols),
+            symbolsByPage = viewerState.symbolsByPage + (pageIndex to symbols + added.symbols),
             canUndo = history.canUndo,
             canRedo = history.canRedo,
+            driveSyncStatus = if (isDriveScore) DriveSyncStatus.PENDING else viewerState.driveSyncStatus,
+            driveSyncMessage = null,
         )
-        persistPage(pageIndex, newStrokes, newSymbols)
+        annotationWriter.submit(
+            documentId = docId,
+            pageIndex = pageIndex,
+            removedStrokes = removed.strokes,
+            addedStrokes = added.strokes,
+            removedSymbols = removed.symbols,
+            addedSymbols = added.symbols,
+            onSaved = { if (isDriveScore) syncScheduler.scheduleUpload() },
+            onFailed = {
+                scope.launch {
+                    viewerState = viewerState.copy(errorMessage = "No se pudieron guardar las anotaciones: ${it.message}")
+                }
+            },
+        )
 
-        if (viewerState.autoRecognizeEnabled &&
+        if (recordHistory &&
+            viewerState.autoRecognizeEnabled &&
             viewerState.toolState.tool == InkTool.PEN &&
-            newlyAddedStrokes.isNotEmpty() &&
+            added.strokes.isNotEmpty() &&
             viewerState.enabledSymbolCategories.isNotEmpty()
         ) {
-            enqueueStrokesForRecognition(pageIndex, newlyAddedStrokes)
+            enqueueStrokesForRecognition(pageIndex, added.strokes)
         }
     }
 
@@ -1201,19 +1226,13 @@ class DesktopAppController(
             ) ?: return@launch
 
             if (pdfController?.documentId != group.documentId) return@launch
-            val currentStrokes = strokesByPage[group.pageIndex].orEmpty()
-            val allStillPresent = group.strokes.all { target -> currentStrokes.any { it === target } }
-            if (!allStillPresent) return@launch
-
-            val remainingStrokes = currentStrokes.filterNot { candidate ->
-                group.strokes.any { it === candidate }
-            }
-            val updatedSymbols = viewerState.symbolsByPage[group.pageIndex].orEmpty() + outcome.symbol
-            commitAnnotations(
+            val present = strokesByPage[group.pageIndex].orEmpty()
+                .mapTo(HashSet()) { DocumentAnnotations.strokeId(group.pageIndex, it) }
+            if (group.strokes.any { DocumentAnnotations.strokeId(group.pageIndex, it) !in present }) return@launch
+            editPage(
                 pageIndex = group.pageIndex,
-                newStrokes = remainingStrokes,
-                newSymbols = updatedSymbols,
-                newlyAddedStrokes = emptyList(),
+                removed = DesktopPageAnnotations(strokes = group.strokes),
+                added = DesktopPageAnnotations(symbols = listOf(outcome.symbol)),
             )
         }
     }
@@ -1221,79 +1240,24 @@ class DesktopAppController(
     fun applyUndo() {
         cancelPendingRecognition()
         val edit = history.undo() ?: return
-        strokesByPage = strokesByPage + (edit.pageIndex to edit.before.strokes)
-        viewerState = viewerState.copy(
-            symbolsByPage = viewerState.symbolsByPage + (edit.pageIndex to edit.before.symbols),
-            canUndo = history.canUndo,
-            canRedo = history.canRedo,
-        )
-        persistPage(edit.pageIndex, edit.before.strokes, edit.before.symbols)
+        editPage(edit.pageIndex, removed = edit.after, added = edit.before, recordHistory = false)
     }
 
     fun applyRedo() {
         cancelPendingRecognition()
         val edit = history.redo() ?: return
-        strokesByPage = strokesByPage + (edit.pageIndex to edit.after.strokes)
-        viewerState = viewerState.copy(
-            symbolsByPage = viewerState.symbolsByPage + (edit.pageIndex to edit.after.symbols),
-            canUndo = history.canUndo,
-            canRedo = history.canRedo,
-        )
-        persistPage(edit.pageIndex, edit.after.strokes, edit.after.symbols)
+        editPage(edit.pageIndex, removed = edit.before, added = edit.after, recordHistory = false)
     }
 
     fun clearCurrentPage() {
         cancelPendingRecognition()
-        val pagesToClear = currentVisiblePageIndices().filter { page ->
-            strokesByPage[page].orEmpty().isNotEmpty() ||
-                viewerState.symbolsByPage[page].orEmpty().isNotEmpty()
+        for (page in currentVisiblePageIndices()) {
+            val shown = DesktopPageAnnotations(
+                strokes = strokesByPage[page].orEmpty(),
+                symbols = viewerState.symbolsByPage[page].orEmpty(),
+            )
+            if (shown.strokes.isNotEmpty() || shown.symbols.isNotEmpty()) editPage(page, removed = shown)
         }
-        if (pagesToClear.isEmpty()) return
-        pagesToClear.forEach { page ->
-            commitAnnotations(page, emptyList(), emptyList(), emptyList())
-        }
-    }
-
-    private fun persistPage(
-        pageIndex: Int,
-        strokes: List<ArcoStroke>,
-        symbols: List<MusicSymbolAnnotation>,
-    ) {
-        val doc = pdfController ?: return
-        val docId = doc.documentId
-        val driveFileId = if (docId.startsWith("drive_")) docId.removePrefix("drive_") else null
-        if (driveFileId != null) {
-            DriveSyncEngine.notifyLocalEdit(driveFileId)
-            if (viewerState.driveFileId == driveFileId) {
-                viewerState = viewerState.copy(driveSyncStatus = DriveSyncStatus.PENDING, driveSyncMessage = null)
-            }
-        }
-
-        val jobKey = "$docId:$pageIndex"
-        val prevSave = saveJobs[jobKey]
-        val mutex = saveMutexes.computeIfAbsent(jobKey) { Mutex() }
-        // Launch on Dispatchers.IO so close() joining from the Swing EDT never deadlocks.
-        val job = scope.launch(Dispatchers.IO) {
-            prevSave?.join()
-            mutex.withLock {
-                strokeStore.savePage(docId, pageIndex, strokes)
-                strokeStore.savePageSymbols(docId, pageIndex, symbols)
-                if (driveFileId != null) {
-                    driveDao.markPendingSync(driveFileId, pending = true, error = null)
-                    syncScheduler.scheduleUpload()
-                }
-            }
-        }
-        saveJobs[jobKey] = job
-        job.invokeOnCompletion { saveJobs.remove(jobKey, job) }
-    }
-
-    private suspend fun awaitPendingSavesForDriveFile(fileId: String) {
-        val prefix = "drive_${fileId}:"
-        saveJobs.entries
-            .filter { it.key.startsWith(prefix) }
-            .map { it.value }
-            .forEach { it.join() }
     }
 
     fun syncDriveFileNow(fileId: String, interactive: Boolean) {
@@ -1305,65 +1269,66 @@ class DesktopAppController(
             when (outcome) {
                 is DesktopAuthOutcome.Authorized -> {
                     libraryState = libraryState.copy(isDriveConnected = true)
-                    awaitPendingSavesForDriveFile(fileId)
-                    val res = driveSyncEngine.syncItem(outcome.accessToken, fileId)
-                    handleBackgroundSyncResult(fileId, res)
+                    annotationWriter.awaitIdle()
+                    val result = driveSyncEngine.syncItem(outcome.accessToken, fileId)
+                    if (result is SyncItemResult.Failed && result.isAuthError) {
+                        driveAuth.clearCachedToken()
+                        silentToken()?.let { driveSyncEngine.syncItem(it, fileId) }
+                    }
                 }
                 is DesktopAuthOutcome.NeedsClientConfig -> {
+                    showStoredSyncStatus(fileId)
                     if (interactive) {
                         pendingDriveAction = { token ->
-                            awaitPendingSavesForDriveFile(fileId)
-                            val res = driveSyncEngine.syncItem(token, fileId)
-                            handleBackgroundSyncResult(fileId, res)
+                            annotationWriter.awaitIdle()
+                            driveSyncEngine.syncItem(token, fileId)
                         }
                         oauthConfigDialogOpen = true
                     }
                 }
                 is DesktopAuthOutcome.Failed -> {
-                    if (viewerState.driveFileId == fileId) {
+                    if (interactive && viewerState.driveFileId == fileId) {
                         viewerState = viewerState.copy(
                             driveSyncStatus = DriveSyncStatus.ERROR,
                             driveSyncMessage = outcome.message,
                         )
+                    } else {
+                        showStoredSyncStatus(fileId)
                     }
                 }
             }
         }
     }
 
-    private fun handleBackgroundSyncResult(fileId: String, result: SyncItemResult) {
+    private suspend fun showStoredSyncStatus(fileId: String) {
+        val isPending = driveDao.getItem(fileId)?.hasPendingSync == true
         if (viewerState.driveFileId != fileId) return
-        when (result) {
-            is SyncItemResult.SyncedPdf,
-            is SyncItemResult.ConflictMergedPdf,
-            is SyncItemResult.SyncedReadOnlyBackup,
-            -> {
-                if (result is SyncItemResult.ConflictMergedPdf) {
-                    scope.launch { reloadCurrentDrivePdfBase(fileId) }
-                }
-                val syncedMessage = when (result) {
-                    is SyncItemResult.SyncedPdf -> "Sincronizado en Google Drive"
-                    is SyncItemResult.ConflictMergedPdf -> "Fusionado con cambios recientes"
-                    is SyncItemResult.SyncedReadOnlyBackup -> "Copia privada guardada en Drive"
-                }
-                scope.launch {
-                    val stillPending = saveJobs.keys.any { it.startsWith("drive_${fileId}:") } ||
-                        driveDao.getItem(fileId)?.hasPendingSync == true
-                    if (viewerState.driveFileId != fileId) return@launch
-                    viewerState = if (stillPending) {
-                        viewerState.copy(driveSyncStatus = DriveSyncStatus.PENDING, driveSyncMessage = null)
-                    } else {
-                        viewerState.copy(driveSyncStatus = DriveSyncStatus.SYNCED, driveSyncMessage = syncedMessage)
-                    }
-                }
-            }
-            is SyncItemResult.Skipped -> Unit
-            is SyncItemResult.Failed -> {
-                viewerState = viewerState.copy(
-                    driveSyncStatus = if (result.isTransientNetwork) DriveSyncStatus.PENDING else DriveSyncStatus.ERROR,
-                    driveSyncMessage = result.message,
-                )
-            }
+        viewerState = viewerState.copy(
+            driveSyncStatus = if (isPending) DriveSyncStatus.PENDING else DriveSyncStatus.IDLE,
+            driveSyncMessage = null,
+        )
+    }
+
+    private suspend fun handleSyncResult(fileId: String, result: SyncItemResult) {
+        if (viewerState.driveFileId != fileId) return
+        if (result is SyncItemResult.Synced) {
+            if (result.baseChanged) reloadCurrentDrivePdfBase(fileId)
+            if (result.annotationsChanged) reloadAnnotations(AnnotationWriter.DRIVE_PREFIX + fileId)
+        }
+        annotationWriter.awaitIdle()
+        val isPending = driveDao.getItem(fileId)?.hasPendingSync == true
+        if (viewerState.driveFileId != fileId) return
+        viewerState = when {
+            result is SyncItemResult.Failed && isPending -> viewerState.copy(
+                driveSyncStatus = if (result.isTransientNetwork) DriveSyncStatus.PENDING else DriveSyncStatus.ERROR,
+                driveSyncMessage = result.message,
+            )
+            isPending -> viewerState.copy(driveSyncStatus = DriveSyncStatus.PENDING, driveSyncMessage = null)
+            result is SyncItemResult.Synced -> viewerState.copy(
+                driveSyncStatus = DriveSyncStatus.SYNCED,
+                driveSyncMessage = result.message,
+            )
+            else -> viewerState.copy(driveSyncStatus = DriveSyncStatus.IDLE, driveSyncMessage = null)
         }
     }
 
@@ -1481,7 +1446,7 @@ class DesktopAppController(
         try {
             runBlocking {
                 withTimeoutOrNull(3_000L) {
-                    saveJobs.values.toList().forEach { it.join() }
+                    annotationWriter.awaitIdle()
                     prefsSaveJob?.join()
                 }
             }
@@ -1492,6 +1457,7 @@ class DesktopAppController(
         folderItemsJob?.cancel()
         pdfController?.close()
         symbolRecognizer.close()
+        writerScope.cancel()
         database.close()
         scope.cancel()
     }

@@ -58,7 +58,7 @@ class DesktopArcoDatabaseTest {
             assertEquals(listOf("Orquesta"), collected[1].map { it.name })
 
             // Drive items: folders first, then PDFs sorted case-insensitively
-            dao.upsertItems(
+            dao.mergeRemoteItems(
                 listOf(
                     DriveItemEntity(
                         fileId = "pdf_b",
@@ -106,30 +106,29 @@ class DesktopArcoDatabaseTest {
             dao.updateLocalCache("pdf_a", "/tmp/pdf_a.pdf", "md5_2", 4000L)
             assertEquals("/tmp/pdf_a.pdf", dao.getItem("pdf_a")?.localPath)
 
-            // Dynamic IN clause deleteRemovedItemsInFolder
-            dao.deleteRemovedItemsInFolder("folder_1", listOf("sub_1", "pdf_b"))
+            // An edit made while an upload was running keeps the score pending.
+            dao.markLocalEdit("pdf_b")
+            dao.setSyncError("pdf_b", "Sin conexión")
+            val pending = dao.getPendingSyncItems().single()
+            assertEquals("pdf_b", pending.fileId)
+            assertEquals("Sin conexión", pending.lastSyncError)
+            dao.markLocalEdit("pdf_b")
+            dao.markUploaded("pdf_b", pending.localEditSeq, 5000L)
+            assertTrue(dao.getItem("pdf_b")!!.hasPendingSync)
+
+            // Listing the folder again must not touch what only this device knows.
+            dao.mergeRemoteItems(listOf(pending.copy(name = "Beethoven 5.pdf", hasPendingSync = false, localEditSeq = 0L)))
+            val listed = dao.getItem("pdf_b")!!
+            assertEquals("Beethoven 5.pdf", listed.name)
+            assertTrue(listed.hasPendingSync)
+            dao.markUploaded("pdf_b", listed.localEditSeq, 5000L)
+            assertFalse(dao.getItem("pdf_b")!!.hasPendingSync)
+            assertNull(dao.getItem("pdf_b")!!.lastSyncError)
+
+            // Scores leave the folder but not the database: they may be open or pending.
+            dao.detachItem("pdf_a")
             assertEquals(listOf("sub_1", "pdf_b"), dao.observeItemsInFolder("folder_1").first().map { it.fileId })
-
-            // Pending sync & upload update
-            dao.markPendingSync("pdf_b", pending = true, error = "Sin conexión")
-            val pending = dao.getPendingSyncItems()
-            assertEquals(listOf("pdf_b"), pending.map { it.fileId })
-            assertEquals("Sin conexión", pending[0].lastSyncError)
-
-            dao.updateAfterUpload(
-                fileId = "pdf_b",
-                md5Checksum = "md5_new",
-                headRevisionId = "rev_2",
-                modifiedTime = "2026-02-01T00:00:00Z",
-                sizeBytes = 3000L,
-                syncedAtMs = 5000L,
-                hasPendingSync = false,
-            )
-            val updated = dao.getItem("pdf_b")
-            assertNotNull(updated)
-            assertEquals("md5_new", updated!!.localMd5)
-            assertFalse(updated.hasPendingSync)
-            assertNull(updated.lastSyncError)
+            assertNotNull(dao.getItem("pdf_a"))
 
             // Local folders, favorites & score order
             dao.upsertLocalFolder(LocalFolderEntity("C:/Scores", "Scores", 2000L))
@@ -203,7 +202,7 @@ class DesktopArcoDatabaseTest {
     }
 
     @Test
-    fun migratesLegacyV1SchemaToV4Cleanly() = runBlocking {
+    fun migratesLegacyV1SchemaToCurrentCleanly() = runBlocking {
         val dir = Files.createTempDirectory("arco_mig_test").toFile()
         val dbFile = File(dir, "legacy_v1.db")
 
@@ -225,7 +224,7 @@ class DesktopArcoDatabaseTest {
                 st.execute("CREATE INDEX `index_drive_items_rootFolderId` ON `drive_items` (`rootFolderId`)")
                 st.execute(
                     "INSERT INTO `drive_items` VALUES " +
-                        "('f1','p1','r1','score.pdf','application/pdf',1,'abc','rev1',NULL,100,NULL,NULL,10)",
+                        "('f1','p1','r1','score.pdf','application/pdf',1,'abc','rev1',NULL,100,'/f1.pdf','abc',10)",
                 )
                 st.execute("PRAGMA user_version = 1")
             }
@@ -252,10 +251,10 @@ class DesktopArcoDatabaseTest {
             assertEquals("""["f1"]""", dao.getFolderScoreOrder("local:C:/Music")?.orderedIdsJson)
 
             // Verify MIGRATION_3_4 (hasPendingSync & lastSyncError)
-            dao.markPendingSync("f1", true, "timeout")
-            val pending = dao.getPendingSyncItems()
-            assertEquals(1, pending.size)
-            assertEquals("timeout", pending[0].lastSyncError)
+            // and MIGRATION_4_5, MIGRATION_5_6 (localEditSeq, and every score is compared with Drive once more)
+            assertEquals("", item.localMd5)
+            dao.markLocalEdit("f1")
+            assertEquals(1L, dao.getPendingSyncItems().single().localEditSeq)
         } finally {
             db.close()
             dir.deleteRecursively()

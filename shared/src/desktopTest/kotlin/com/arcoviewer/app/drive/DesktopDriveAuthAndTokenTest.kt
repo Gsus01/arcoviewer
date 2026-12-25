@@ -282,7 +282,7 @@ class DesktopDriveAuthAndTokenTest {
             auth.saveClientConfigFromJson("""{"client_id":"cid"}""")
 
             val dao = db.driveDao()
-            dao.upsertItems(
+            dao.mergeRemoteItems(
                 listOf(
                     DriveItemEntity(
                         fileId = "f1",
@@ -304,7 +304,7 @@ class DesktopDriveAuthAndTokenTest {
                 cacheRootDir = dir,
                 dao = dao,
                 strokeStore = ArcoStrokeStore(dir),
-                pdfExporter = DesktopPdfAnnotationBackend(),
+                pdfBackend = DesktopPdfAnnotationBackend(),
             )
             val scheduler = DesktopDriveSyncScheduler(
                 scope = scope,

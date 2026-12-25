@@ -98,7 +98,7 @@ class MusicSymbolRenderer(context: Context) : SymbolVectorProvider {
         extractGeometryForPdf(symbol)
 
     /**
-     * Flattens the symbol's vector path into clean polyline contours for PDF /AP appearance streams.
+     * Flattens the symbol's vector path into clean polyline contours for drawing it in a PDF.
      */
     fun extractGeometryForPdf(symbol: MusicSymbolAnnotation): SymbolVectorGeometry = synchronized(cacheLock) {
         val (path, isFilled) = getOrBuildPath(symbol)

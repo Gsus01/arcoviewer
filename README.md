@@ -6,7 +6,7 @@ Visor y anotador de partituras PDF multiplataforma para **Android** y **Windows 
 
 ## Arquitectura de módulos
 
-- **`:shared`** — Lógica compartida (`commonMain` / `jvmCommonMain`), pantallas Compose (`LibraryScreen`, `ScoreViewerScreen`, `ProgramOrderPopup`), Room KMP, sincronización bidireccional con Google Drive, formato portable de anotaciones `.arco` v2, y motores Desktop (`desktopMain`):
+- **`:shared`** — Lógica compartida (`commonMain` / `jvmCommonMain`), pantallas Compose (`LibraryScreen`, `ScoreViewerScreen`, `ProgramOrderPopup`), Room KMP, sincronización bidireccional con Google Drive, formato portable de anotaciones `.arco` v2 fusionable entre dispositivos (`DocumentAnnotations`), y motores Desktop (`desktopMain`):
   - **PDF**: Apache PDFBox 3 + JBIG2/JPEG2000 (100% JVM, sin bloqueos de archivo en Windows).
   - **Tinta y símbolos musicales**: Canvas vectorial Skia + fuente Bravura (`Bravura.otf`) + inferencia CNN en Kotlin puro sobre `music_symbols.tflite` (sin DLLs nativas).
   - **SQLite**: Room KMP sobre `sqlite-jdbc` (binarios nativos Windows x64 y ARM64 incluidos).
@@ -53,6 +53,14 @@ El workflow [`.github/workflows/build-desktop.yml`](.github/workflows/build-desk
 ```powershell
 .\gradlew.bat :shared:desktopTest :shared:testAndroidHostTest :app:assembleDebug :app:assembleRelease
 ```
+
+## Cómo se guardan y sincronizan las anotaciones
+
+- Cada trazo se escribe en disco al levantar el lápiz (`AnnotationWriter`) y la partitura queda marcada como pendiente hasta que Drive confirma que tiene exactamente lo que se envió.
+- Antes de subir se descarga y **fusiona** lo que haya en Drive: ningún dispositivo pisa lo que ha dibujado otro, y lo borrado se recuerda para que no reaparezca.
+- Los PDF editables llevan las anotaciones dibujadas en la propia página (la app de Google Drive en Android no muestra las anotaciones `/Ink`), en flujos marcados que ArcoViewer sabe quitar, más el estado exacto para fusionar. Los de solo lectura o protegidos se copian en el espacio privado de la app en Drive.
+- La biblioteca avisa de las partituras con anotaciones sin subir y del motivo.
+- Las versiones ≤ 0.5.2 no conocen este formato: conviene actualizar **todos** los dispositivos a la vez.
 
 ## Google Drive en escritorio
 

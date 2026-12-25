@@ -8,6 +8,8 @@ import com.arcoviewer.app.music.MusicSymbolKind
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -65,14 +67,14 @@ class ArcoStrokeStoreTest {
             storeA.savePage("doc1", 0, listOf(penStroke, hiStroke))
             storeA.savePage("doc1", 3, listOf(penStroke))
             storeA.savePageSymbols("doc1", 0, listOf(sym))
-            assertTrue(storeA.hasAnyLocalStrokes("doc1"))
 
             assertEquals(listOf(penStroke, hiStroke), storeA.loadPage("doc1", 0))
             assertEquals(listOf(penStroke), storeA.loadPage("doc1", 3))
 
             // Bundle exported from device A must import cleanly onto device B (Android <-> Desktop).
-            val bundle = storeA.exportDocumentBundle("doc1")
-            assertTrue(storeB.importDocumentBundle("doc1", bundle))
+            val bundle = storeA.encodeBundle(storeA.loadDocument("doc1"))
+            val outcome = storeB.mergeDocument("doc1", storeB.decodeBundle(bundle)!!)
+            assertEquals(MergeOutcome(localChanged = true, remoteBehind = false), outcome)
             assertEquals(listOf(penStroke, hiStroke), storeB.loadPage("doc1", 0))
             assertEquals(listOf(penStroke), storeB.loadPage("doc1", 3))
             assertEquals(listOf(sym), storeB.loadPageSymbols("doc1", 0))
@@ -81,7 +83,7 @@ class ArcoStrokeStoreTest {
             storeA.savePage("doc1", 0, emptyList())
             storeA.savePage("doc1", 3, emptyList())
             storeA.savePageSymbols("doc1", 0, emptyList())
-            assertFalse(storeA.hasAnyLocalStrokes("doc1"))
+            assertEquals(DocumentAnnotations(), storeA.loadDocument("doc1"))
         } finally {
             dirA.deleteRecursively()
             dirB.deleteRecursively()
@@ -96,10 +98,9 @@ class ArcoStrokeStoreTest {
             val v1PageBytes = buildLegacyV1PageBytes()
             val v1Bundle = buildBundleBytes(ArcoStrokeStore.BUNDLE_VERSION_V1, listOf(2 to v1PageBytes))
 
-            // Desktop (no legacy v1 decoder) must refuse the bundle and NOT write unreadable files to disk.
+            // Desktop (no legacy v1 decoder) must refuse the bundle instead of reading it as empty.
             val desktopStore = ArcoStrokeStore(desktopDir, legacyV1Decoder = null)
-            assertFalse(desktopStore.importDocumentBundle("doc_legacy", v1Bundle))
-            assertFalse(desktopStore.hasAnyLocalStrokes("doc_legacy"))
+            assertNull(desktopStore.decodeBundle(v1Bundle))
 
             // Android (with legacy v1 decoder) imports and immediately upgrades to portable v2 on disk!
             val androidStore = ArcoStrokeStore(androidDir) { family, color, size, eps, bytes ->
@@ -112,12 +113,10 @@ class ArcoStrokeStoreTest {
                     points = listOf(ArcoStrokePoint(10f, 20f, 0.5f, 0L), ArcoStrokePoint(30f, 40f, 0.5f, 10L)),
                 )
             }
-            assertTrue(androidStore.importDocumentBundle("doc_legacy", v1Bundle))
-            val upgradedBundle = androidStore.exportDocumentBundle("doc_legacy")
+            val upgradedBundle = androidStore.encodeBundle(androidStore.decodeBundle(v1Bundle)!!)
 
             // Now Desktop CAN import the upgraded v2 bundle cleanly!
-            assertTrue(desktopStore.importDocumentBundle("doc_legacy", upgradedBundle))
-            val imported = desktopStore.loadPage("doc_legacy", 2)
+            val imported = desktopStore.decodeBundle(upgradedBundle)!!.strokes.getValue(2)
             assertEquals(1, imported.size)
             assertEquals(InkToolState.COLOR_COBALT, imported[0].colorArgb)
         } finally {
@@ -127,12 +126,12 @@ class ArcoStrokeStoreTest {
     }
 
     @Test
-    fun corruptOrInvalidBundlesWriteNothingAndRejectBadFloats() = runTest {
+    fun corruptOrInvalidBundlesAreRejectedAndBadFloatsDropped() = runTest {
         val dir = Files.createTempDirectory("arco_corrupt").toFile()
         try {
             val store = ArcoStrokeStore(dir)
 
-            // Truncated bundle where page 0 is valid but page 1 claims 9_000_000 bytes -> must write NOTHING.
+            // Truncated bundle where page 0 is valid but page 1 claims 9_000_000 bytes -> must not be read as a shorter score.
             val validPage = store.encodePageV2(
                 listOf(ArcoStroke(points = listOf(ArcoStrokePoint(1f, 2f)))),
             )
@@ -148,13 +147,14 @@ class ArcoStrokeStoreTest {
                     out.writeInt(9_000_000) // bogus oversized length
                 }
             }.toByteArray()
-            assertFalse(store.importDocumentBundle("doc_bad", badBundle))
-            assertFalse(store.hasAnyLocalStrokes("doc_bad"))
+            assertNull(store.decodeBundle(badBundle))
 
             // Negative page index rejected.
             val negPageBundle = buildBundleBytes(ArcoStrokeStore.BUNDLE_VERSION_V2, listOf(-1 to validPage))
-            assertFalse(store.importDocumentBundle("doc_neg", negPageBundle))
-            assertFalse(store.hasAnyLocalStrokes("doc_neg"))
+            assertNull(store.decodeBundle(negPageBundle))
+
+            // A bundle from a future version must be left alone, not treated as damaged and replaced.
+            assertThrows(NewerAnnotationFormatException::class.java) { store.decodeBundle(buildBundleBytes(99, emptyList())) }
 
             // Non-finite / non-positive v2 stroke values are filtered out safely.
             val badStroke = ArcoStroke(size = -2f, points = listOf(ArcoStrokePoint(Float.NaN, 10f)))
@@ -163,6 +163,49 @@ class ArcoStrokeStoreTest {
             assertEquals(1, decoded.size)
             assertEquals(0.5f, decoded[0].points[0].pressure, 1e-4f)
             assertEquals(0L, decoded[0].points[0].elapsedTimeMillis)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unreadablePageIsKeptAsideInsteadOfOverwritten() = runTest {
+        val dir = Files.createTempDirectory("arco_quarantine").toFile()
+        try {
+            val store = ArcoStrokeStore(dir)
+            val stroke = ArcoStroke(points = listOf(ArcoStrokePoint(1f, 2f)))
+            store.savePage("doc", 0, listOf(stroke))
+            val page = dir.walk().single { it.isFile }
+            page.writeText("damaged")
+
+            store.applyEdit("doc", 0, addedStrokes = listOf(stroke))
+            assertEquals(listOf(stroke), store.loadPage("doc", 0))
+            assertEquals("damaged", dir.walk().single { it.isFile && it.name != page.name }.readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun editsTouchOnlyTheirOwnStrokesAndMergesConvergeInAnyOrder() = runTest {
+        val dir = Files.createTempDirectory("arco_merge").toFile()
+        try {
+            val store = ArcoStrokeStore(dir)
+            fun stroke(x: Float) = ArcoStroke(points = listOf(ArcoStrokePoint(x, 1f), ArcoStrokePoint(x + 9f, 5f)))
+            store.applyEdit("a", 0, addedStrokes = listOf(stroke(1f), stroke(2f)))
+            store.mergeDocument("b", store.loadDocument("a"))
+            // "a" erases and redraws, "b" only erases something else and adds.
+            store.applyEdit("a", 0, removedStrokes = listOf(stroke(1f)))
+            store.applyEdit("a", 0, addedStrokes = listOf(stroke(1f)))
+            store.applyEdit("b", 0, removedStrokes = listOf(stroke(2f)), addedStrokes = listOf(stroke(3f)))
+
+            val a = store.loadDocument("a")
+            val b = store.loadDocument("b")
+            val expected = setOf(stroke(1f), stroke(3f))
+            assertEquals(expected, a.mergedWith(b).strokes.getValue(0).toSet())
+            assertEquals(expected, b.mergedWith(a).strokes.getValue(0).toSet())
+            assertEquals(a.mergedWith(b).versions(), b.mergedWith(a).versions())
+            assertEquals(a.mergedWith(b), a.mergedWith(b).mergedWith(b))
         } finally {
             dir.deleteRecursively()
         }

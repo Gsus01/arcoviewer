@@ -48,7 +48,9 @@ import kotlin.math.roundToInt
 @SuppressLint("ViewConstructor")
 class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
-    var onAnnotationsCommitted: ((pageIndex: Int, strokes: List<Stroke>, symbols: List<MusicSymbolAnnotation>, newlyAddedStrokes: List<Stroke>) -> Unit)? = null
+    /** Called the moment the pen goes up, before the stroke has left the low-latency layer. */
+    var onStrokeDrawn: ((documentKey: String, pageIndex: Int, stroke: InkStroke) -> Unit)? = null
+    var onErased: ((documentKey: String, pageIndex: Int, strokes: List<InkStroke>, symbols: List<MusicSymbolAnnotation>) -> Unit)? = null
     var onPreviousPage: (() -> Unit)? = null
     var onNextPage: (() -> Unit)? = null
     var onVisiblePageChanged: ((Int) -> Unit)? = null
@@ -65,7 +67,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     private var pageDimensions: List<PageDimensions> = emptyList()
     private var continuousSlots: List<ContinuousPageSlot> = emptyList()
     private var renderedPages: Map<Int, RenderedPage> = emptyMap()
-    private var strokesByPage: Map<Int, List<Stroke>> = emptyMap()
+    private var strokesByPage: Map<Int, List<InkStroke>> = emptyMap()
     private var symbolsByPage: Map<Int, List<MusicSymbolAnnotation>> = emptyMap()
     private var currentSinglePageIndex: Int = 0
 
@@ -85,19 +87,37 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     private val scroller = OverScroller(context)
     private val strokeRenderer = CanvasStrokeRenderer.create()
     private val symbolRenderer = MusicSymbolRenderer(context)
-    private val inProgressStrokesView = InProgressStrokesView(context)
-    private val predictor = MotionEventPredictor.newInstance(inProgressStrokesView)
+    private val predictor = MotionEventPredictor.newInstance(this)
 
-    private var activeStrokePointerId: Int = MotionEvent.INVALID_POINTER_ID
-    private var activeStrokeId: InProgressStrokeId? = null
-    private var activeStrokePageIndex: Int = 0
-    private var activeStrokeDocumentKey: String = ""
+    // Jetpack Ink's layer only shows ink while the pen is down. What gets saved is collected here, so that
+    // nothing that goes wrong in that layer can lose a stroke.
+    private var wetLayer = createWetLayer()
+    private var wetStrokeId: InProgressStrokeId? = null
+
+    /** Finished strokes that the wet layer still shows; the page must not draw them twice. */
+    private val awaitingHandoff = mutableMapOf<InProgressStrokeId, InkStroke>()
+    private val handoffWatchdog: Runnable = Runnable(::checkHandoff)
+
+    // Set while a pointer is drawing or erasing; every other pointer (a resting palm) is ignored meanwhile.
+    private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var activeIsStylus: Boolean = false
+    private var activePageIndex: Int = 0
+    private var activeDocumentKey: String = ""
+    private var activeTransform: PageTransform? = null
+    private var activeTool: InkToolState = InkToolState()
+    private val activePoints = ArrayList<ArcoStrokePoint>()
+    private var activeStartMs: Long = 0L
+    private val isInking: Boolean get() = activePointerId != MotionEvent.INVALID_POINTER_ID
+
+    /** Fingers still down after a pen gesture must not start scrolling or tapping. */
+    private var ignoreFingersUntilDown: Boolean = false
 
     private var isErasing: Boolean = false
     private var lastErasePageIndex: Int = -1
     private var lastErasePageX: Float = 0f
     private var lastErasePageY: Float = 0f
-    private val dirtyErasedPages = mutableSetOf<Int>()
+    private val erasedStrokes = mutableMapOf<Int, MutableList<InkStroke>>()
+    private val erasedSymbols = mutableMapOf<Int, MutableList<MusicSymbolAnnotation>>()
     private var eraserCursorViewX: Float = -1f
     private var eraserCursorViewY: Float = -1f
 
@@ -253,14 +273,15 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
             onRequestPage?.invoke(pageIndex)
         }
 
-        val strokes = strokesByPage[pageIndex].orEmpty()
-        val symbols = symbolsByPage[pageIndex].orEmpty()
+        val strokes = visibleStrokes(pageIndex)
+        val symbols = visibleSymbols(pageIndex)
         if (strokes.isNotEmpty() || symbols.isNotEmpty()) {
             transform.toPageToViewMatrix(scratchMatrix)
             canvas.save()
             canvas.concat(scratchMatrix)
             for (stroke in strokes) {
-                strokeRenderer.draw(canvas, stroke, scratchMatrix)
+                if (awaitingHandoff.isNotEmpty() && awaitingHandoff.values.any { it === stroke }) continue
+                stroke.ink?.let { strokeRenderer.draw(canvas, it, scratchMatrix) }
             }
             for (symbol in symbols) {
                 symbolRenderer.draw(canvas, symbol)
@@ -272,22 +293,53 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         }
     }
 
-    private val finishedListener = object : InProgressStrokesFinishedListener {
-        override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) {
-            if (strokes.isEmpty()) return
-            try {
-                inProgressStrokesView.removeFinishedStrokes(strokes.keys)
-            } catch (_: RuntimeException) {
-            }
-            val targetPage = activeStrokePageIndex
-            if (activeStrokeDocumentKey != documentKey || targetPage !in pageDimensions.indices) return
-            val added = strokes.values.toList()
-            val existing = strokesByPage[targetPage].orEmpty()
-            val updated = existing + added
-            strokesByPage = strokesByPage + (targetPage to updated)
-            dryLayerView.invalidate()
-            onAnnotationsCommitted?.invoke(targetPage, updated, symbolsByPage[targetPage].orEmpty(), added)
-        }
+    private fun visibleStrokes(pageIndex: Int): List<InkStroke> {
+        val all = strokesByPage[pageIndex].orEmpty()
+        val erased = erasedStrokes[pageIndex] ?: return all
+        return all.filterNot { stroke -> erased.any { it === stroke } }
+    }
+
+    private fun visibleSymbols(pageIndex: Int): List<MusicSymbolAnnotation> {
+        val all = symbolsByPage[pageIndex].orEmpty()
+        val erased = erasedSymbols[pageIndex] ?: return all
+        return all.filterNot { symbol -> erased.any { it.id == symbol.id } }
+    }
+
+    private fun createWetLayer(): InProgressStrokesView = InProgressStrokesView(context).also { layer ->
+        layer.addFinishedStrokesListener(
+            object : InProgressStrokesFinishedListener {
+                override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) {
+                    // Same frame: the wet layer lets go of the strokes and the page starts drawing them.
+                    try {
+                        layer.removeFinishedStrokes(strokes.keys)
+                    } catch (_: RuntimeException) {
+                    }
+                    awaitingHandoff.keys.removeAll(strokes.keys)
+                    dryLayerView.invalidate()
+                }
+            },
+        )
+        layer.eagerInit()
+    }
+
+    private fun checkHandoff() {
+        if (awaitingHandoff.isEmpty()) return
+        // Ink waits for the pen to go up before handing anything over.
+        if (isInking) postDelayed(handoffWatchdog, HANDOFF_TIMEOUT_MS) else replaceWetLayer()
+    }
+
+    /**
+     * Jetpack Ink stops handing strokes over for good once it loses track of a single one, and then keeps
+     * them painted over whatever score is open. Starting afresh is safe: every stroke is already saved.
+     */
+    private fun replaceWetLayer() {
+        removeCallbacks(handoffWatchdog)
+        awaitingHandoff.clear()
+        wetStrokeId = null
+        removeView(wetLayer)
+        wetLayer = createWetLayer()
+        addView(wetLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        dryLayerView.invalidate()
     }
 
     private val scaleDetector = ScaleGestureDetector(
@@ -422,9 +474,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         scaleDetector.isQuickScaleEnabled = false
         scaleDetector.isStylusScaleEnabled = false
         addView(dryLayerView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(inProgressStrokesView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        inProgressStrokesView.addFinishedStrokesListener(finishedListener)
-        inProgressStrokesView.eagerInit()
+        addView(wetLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     fun updateState(
@@ -436,7 +486,7 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         pageDimensions: List<PageDimensions>,
         singlePageIndex: Int,
         renderedPages: Map<Int, RenderedPage>,
-        strokesByPage: Map<Int, List<Stroke>>,
+        strokesByPage: Map<Int, List<InkStroke>>,
         symbolsByPage: Map<Int, List<MusicSymbolAnnotation>>,
         toolState: InkToolState,
         cropAxisLocked: Boolean,
@@ -451,19 +501,23 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         val halfTurnChanged = this.halfTurnStep != effectiveStep
         val singlePageChanged = readingMode == ReadingMode.SINGLE_PAGE && this.currentSinglePageIndex != singlePageIndex
 
+        if (docChanged || this.pageDimensions != pageDimensions || pvModeChanged || columnsChanged ||
+            modeChanged || singlePageChanged || halfTurnChanged
+        ) {
+            // The page is about to move under the pen: keep what is drawn so far, in the score it belongs to.
+            finishGesture(keepInk = true)
+            if (awaitingHandoff.isNotEmpty()) replaceWetLayer()
+        }
+
         this.toolState = toolState
         this.renderedPages = renderedPages
-        // Do not overwrite in-progress eraser edits if Compose recomposes mid-gesture (e.g. Drive sync status).
-        if (!isErasing) {
-            this.strokesByPage = strokesByPage
-            this.symbolsByPage = symbolsByPage
-        }
+        this.strokesByPage = strokesByPage
+        this.symbolsByPage = symbolsByPage
         this.cropAxisLocked = cropAxisLocked
         this.halfTurnStep = effectiveStep
         this.pagesPerViewMode = pagesPerViewMode
 
         if (docChanged || this.pageDimensions != pageDimensions) {
-            cancelActiveInk()
             scroller.forceFinished(true)
             this.documentKey = documentKey
             this.pageDimensions = pageDimensions
@@ -482,7 +536,6 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                 onAutoColumnsChanged?.invoke(initCols)
             }
         } else if (pvModeChanged || columnsChanged) {
-            cancelActiveInk()
             scroller.forceFinished(true)
             val anchorPage = if (this.readingMode == ReadingMode.CONTINUOUS) {
                 lastReportedVisiblePage.coerceIn(0, (pageDimensions.size - 1).coerceAtLeast(0))
@@ -505,7 +558,6 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         }
 
         if (modeChanged) {
-            cancelActiveInk()
             scroller.forceFinished(true)
             val targetPage = if (readingMode == ReadingMode.CONTINUOUS) {
                 this.currentSinglePageIndex
@@ -527,7 +579,6 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
                 scrollToPage(targetPage)
             }
         } else if (singlePageChanged || halfTurnChanged) {
-            cancelActiveInk()
             this.currentSinglePageIndex = singlePageIndex
             if (singlePageChanged) {
                 this.zoomScale = 1f
@@ -804,196 +855,252 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val pointerIndex = event.actionIndex
-        if (pointerIndex !in 0 until event.pointerCount) return false
-        val toolType = event.getToolType(pointerIndex)
-        val isStylusEvent = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
-        val shouldDraw = isStylusEvent || (toolState.allowFingerDrawing && event.pointerCount == 1 && !isScaling)
-
-        if (activeStrokeId != null || isErasing) {
-            if (!isStylusEvent && !toolState.allowFingerDrawing) return true
-            return handleInkEvent(event, toolType)
+        val action = event.actionMasked
+        if (action == MotionEvent.ACTION_DOWN) {
+            // The end of the previous gesture never arrived.
+            if (isInking) finishGesture(keepInk = true)
+            ignoreFingersUntilDown = false
+        }
+        if (isInking) {
+            continueGesture(event)
+            return true
         }
 
-        if (shouldDraw) {
-            return handleInkEvent(event, toolType)
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            val index = event.actionIndex
+            val toolType = event.getToolType(index)
+            val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
+            if (isStylus || (toolState.allowFingerDrawing && action == MotionEvent.ACTION_DOWN)) {
+                // A palm may have landed first and started a scroll.
+                if (action == MotionEvent.ACTION_POINTER_DOWN) cancelNavigation(event)
+                startGesture(event, index, toolType, isStylus)
+                return true
+            }
         }
-
+        if (ignoreFingersUntilDown) return true
         return handleNavigationEvent(event)
     }
 
-    private fun handleInkEvent(event: MotionEvent, toolType: Int): Boolean {
-        val action = event.actionMasked
-        val pointerIndex = event.actionIndex
-        if (pointerIndex !in 0 until event.pointerCount) return true
-        val pointerId = event.getPointerId(pointerIndex)
+    private fun startGesture(event: MotionEvent, index: Int, toolType: Int, isStylus: Boolean) {
+        if (pageDimensions.isEmpty()) return
+        scroller.forceFinished(true)
+        parent?.requestDisallowInterceptTouchEvent(true)
+        requestUnbufferedDispatch(event)
 
-        val sideButtonPressed = event.isButtonPressed(MotionEvent.BUTTON_STYLUS_PRIMARY) ||
-            event.isButtonPressed(MotionEvent.BUTTON_STYLUS_SECONDARY)
-        val useEraser = toolType == MotionEvent.TOOL_TYPE_ERASER ||
-            sideButtonPressed ||
+        val x = event.getX(index)
+        val y = event.getY(index)
+        val page = findPageAt(x, y)
+        val transform = pageTransformFor(page)
+        activePointerId = event.getPointerId(index)
+        activeIsStylus = isStylus
+        activePageIndex = page
+        activeDocumentKey = documentKey
+        activeTransform = transform
+        activeTool = toolState
+        activeStartMs = event.eventTime
+        activePoints.clear()
+
+        isErasing = toolType == MotionEvent.TOOL_TYPE_ERASER ||
+            event.isButtonPressed(MotionEvent.BUTTON_STYLUS_PRIMARY) ||
+            event.isButtonPressed(MotionEvent.BUTTON_STYLUS_SECONDARY) ||
             toolState.tool == InkTool.ERASER
-
-        if (isErasing || (action == MotionEvent.ACTION_DOWN && useEraser)) {
-            return handleEraseEvent(event)
+        if (isErasing) {
+            lastErasePageIndex = -1
+            eraseTo(x, y)
+            return
         }
 
+        addPoint(x, y, event.getPressure(index), event.eventTime)
         predictor.record(event)
-        when (action) {
-            MotionEvent.ACTION_DOWN -> {
-                if (pageDimensions.isEmpty()) return true
-                scroller.forceFinished(true)
-                parent?.requestDisallowInterceptTouchEvent(true)
-                requestUnbufferedDispatch(event)
-
-                val targetPage = findPageAt(event.x, event.y)
-                activeStrokePageIndex = targetPage
-                activeStrokeDocumentKey = documentKey
-                val viewToPage = pageTransformFor(targetPage).toViewToPageMatrix()
-
-                try {
-                    val strokeId = inProgressStrokesView.startStroke(
-                        event = event,
-                        pointerId = pointerId,
-                        brush = toolState.toBrush(),
-                        motionEventToWorldTransform = viewToPage,
-                        strokeToWorldTransform = IDENTITY_MATRIX,
-                    )
-                    activeStrokePointerId = pointerId
-                    activeStrokeId = strokeId
-                } catch (_: RuntimeException) {
-                    activeStrokePointerId = MotionEvent.INVALID_POINTER_ID
-                    activeStrokeId = null
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_MOVE -> {
-                val strokeId = activeStrokeId ?: return true
-                val idx = event.findPointerIndex(activeStrokePointerId)
-                if (idx >= 0) {
-                    val predicted = predictor.predict()
-                    try {
-                        inProgressStrokesView.addToStroke(event, activeStrokePointerId, strokeId, predicted)
-                    } catch (_: RuntimeException) {
-                        cancelActiveInk()
-                    } finally {
-                        predicted?.recycle()
-                    }
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
-                val strokeId = activeStrokeId
-                if (strokeId != null && pointerId == activeStrokePointerId) {
-                    try {
-                        inProgressStrokesView.finishStroke(event, pointerId, strokeId)
-                    } catch (_: RuntimeException) {
-                        cancelActiveInk()
-                    }
-                    activeStrokePointerId = MotionEvent.INVALID_POINTER_ID
-                    activeStrokeId = null
-                } else if (action == MotionEvent.ACTION_UP) {
-                    cancelActiveInk()
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_CANCEL -> {
-                cancelActiveInk()
-                return true
-            }
-        }
-        return true
+        wetStrokeId = runCatching {
+            wetLayer.startStroke(
+                event = event,
+                pointerId = activePointerId,
+                brush = toolState.toBrush(),
+                motionEventToWorldTransform = transform.toViewToPageMatrix(),
+                strokeToWorldTransform = IDENTITY_MATRIX,
+            )
+        }.getOrNull()
     }
 
-    private fun handleEraseEvent(event: MotionEvent): Boolean {
-        val action = event.actionMasked
-        val pageIdx = findPageAt(event.x, event.y)
-        val transform = pageTransformFor(pageIdx)
-        val px = transform.viewToPageX(event.x)
-        val py = transform.viewToPageY(event.y)
-
-        when (action) {
-            MotionEvent.ACTION_DOWN -> {
-                scroller.forceFinished(true)
-                parent?.requestDisallowInterceptTouchEvent(true)
-                isErasing = true
-                dirtyErasedPages.clear()
-                lastErasePageIndex = pageIdx
-                lastErasePageX = px
-                lastErasePageY = py
-                eraserCursorViewX = event.x
-                eraserCursorViewY = event.y
-                eraseAtSegment(pageIdx, px, py, px, py)
-                dryLayerView.invalidate()
-                return true
-            }
-
+    private fun continueGesture(event: MotionEvent) {
+        when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
-                if (!isErasing) return true
-                eraserCursorViewX = event.x
-                eraserCursorViewY = event.y
-                if (pageIdx == lastErasePageIndex) {
-                    eraseAtSegment(pageIdx, lastErasePageX, lastErasePageY, px, py)
-                } else {
-                    eraseAtSegment(pageIdx, px, py, px, py)
-                }
-                lastErasePageIndex = pageIdx
-                lastErasePageX = px
-                lastErasePageY = py
-                dryLayerView.invalidate()
-                return true
+                val index = event.findPointerIndex(activePointerId)
+                if (index >= 0) followPointer(event, index)
             }
 
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (isErasing && dirtyErasedPages.isNotEmpty()) {
-                    for (dirtyPage in dirtyErasedPages) {
-                        onAnnotationsCommitted?.invoke(
-                            dirtyPage,
-                            strokesByPage[dirtyPage].orEmpty(),
-                            symbolsByPage[dirtyPage].orEmpty(),
-                            emptyList(),
-                        )
-                    }
-                }
-                isErasing = false
-                dirtyErasedPages.clear()
-                lastErasePageIndex = -1
-                eraserCursorViewX = -1f
-                eraserCursorViewY = -1f
-                dryLayerView.invalidate()
-                return true
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val index = event.findPointerIndex(activePointerId)
+                val isOurs = event.getPointerId(event.actionIndex) == activePointerId
+                if (!isOurs && event.actionMasked == MotionEvent.ACTION_POINTER_UP) return
+                if (index >= 0) followPointer(event, index)
+                // The system flags a finger as cancelled when it turns out to be a palm.
+                val isPalm = !activeIsStylus && event.flags and MotionEvent.FLAG_CANCELED != 0
+                finishGesture(keepInk = !isPalm, upEvent = event.takeIf { isOurs })
+            }
+
+            // Compose sends its own cancel, without tool type or our pointer, whatever the system cancelled.
+            // Ink drawn with a pen was meant; a finger may have been the start of a system gesture.
+            MotionEvent.ACTION_CANCEL -> finishGesture(keepInk = activeIsStylus)
+        }
+    }
+
+    private fun followPointer(event: MotionEvent, index: Int) {
+        if (isErasing) {
+            for (h in 0 until event.historySize) eraseTo(event.getHistoricalX(index, h), event.getHistoricalY(index, h))
+            eraseTo(event.getX(index), event.getY(index))
+            return
+        }
+        for (h in 0 until event.historySize) {
+            addPoint(
+                event.getHistoricalX(index, h),
+                event.getHistoricalY(index, h),
+                event.getHistoricalPressure(index, h),
+                event.getHistoricalEventTime(h),
+            )
+        }
+        addPoint(event.getX(index), event.getY(index), event.getPressure(index), event.eventTime)
+
+        val wetId = wetStrokeId ?: return
+        if (event.actionMasked != MotionEvent.ACTION_MOVE) return
+        predictor.record(event)
+        val predicted = runCatching { predictor.predict() }.getOrNull()
+        try {
+            wetLayer.addToStroke(event, activePointerId, wetId, predicted)
+        } catch (_: RuntimeException) {
+            // Only the live preview is lost; the points are already in activePoints.
+            cancelWetStroke()
+        } finally {
+            predicted?.recycle()
+        }
+    }
+
+    private fun addPoint(x: Float, y: Float, pressure: Float, timeMs: Long) {
+        val transform = activeTransform ?: return
+        val px = transform.viewToPageX(x)
+        val py = transform.viewToPageY(y)
+        if (!px.isFinite() || !py.isFinite()) return
+        val last = activePoints.lastOrNull()
+        if (last != null && last.x == px && last.y == py) return
+        activePoints += ArcoStrokePoint(
+            x = px,
+            y = py,
+            pressure = if (pressure.isFinite()) pressure.coerceIn(0f, 1f) else 0.5f,
+            elapsedTimeMillis = (timeMs - activeStartMs).coerceAtLeast(0L),
+        )
+    }
+
+    /** Ends the current gesture, if any. This is the only way out of one, so nothing is left half drawn. */
+    private fun finishGesture(keepInk: Boolean, upEvent: MotionEvent? = null) {
+        if (!isInking) return
+        val pointerId = activePointerId
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        ignoreFingersUntilDown = true
+
+        if (isErasing) {
+            finishErasing()
+            return
+        }
+        if (!keepInk || activePoints.isEmpty()) {
+            cancelWetStroke()
+            activePoints.clear()
+            return
+        }
+
+        val stroke = InkStroke(
+            ArcoStroke(
+                familyCode = if (activeTool.tool == InkTool.HIGHLIGHTER) InkToolState.FAMILY_HIGHLIGHTER else InkToolState.FAMILY_PEN,
+                colorArgb = activeTool.activeColorArgb,
+                size = activeTool.activeSize,
+                epsilon = InkToolState.BRUSH_EPSILON,
+                points = activePoints.toList(),
+            ),
+        )
+        activePoints.clear()
+
+        val wetId = wetStrokeId
+        if (wetId != null && upEvent != null) {
+            awaitingHandoff[wetId] = stroke
+            try {
+                wetLayer.finishStroke(upEvent, pointerId, wetId)
+                wetStrokeId = null
+                removeCallbacks(handoffWatchdog)
+                postDelayed(handoffWatchdog, HANDOFF_TIMEOUT_MS)
+            } catch (_: RuntimeException) {
+                awaitingHandoff.remove(wetId)
             }
         }
-        return true
+        cancelWetStroke()
+
+        if (activeDocumentKey == documentKey) {
+            strokesByPage = strokesByPage + (activePageIndex to strokesByPage[activePageIndex].orEmpty() + stroke)
+        }
+        dryLayerView.invalidate()
+        onStrokeDrawn?.invoke(activeDocumentKey, activePageIndex, stroke)
+    }
+
+    private fun cancelWetStroke() {
+        val wetId = wetStrokeId ?: return
+        wetStrokeId = null
+        if (runCatching { wetLayer.cancelStroke(wetId, null) }.isFailure) replaceWetLayer()
+    }
+
+    private fun eraseTo(viewX: Float, viewY: Float) {
+        val page = findPageAt(viewX, viewY)
+        val transform = pageTransformFor(page)
+        val x = transform.viewToPageX(viewX)
+        val y = transform.viewToPageY(viewY)
+        eraserCursorViewX = viewX
+        eraserCursorViewY = viewY
+        if (page == lastErasePageIndex) {
+            eraseAtSegment(page, lastErasePageX, lastErasePageY, x, y)
+        } else {
+            eraseAtSegment(page, x, y, x, y)
+        }
+        lastErasePageIndex = page
+        lastErasePageX = x
+        lastErasePageY = y
+        dryLayerView.invalidate()
     }
 
     private fun eraseAtSegment(pageIndex: Int, x0: Float, y0: Float, x1: Float, y1: Float) {
-        val currentStrokes = strokesByPage[pageIndex].orEmpty()
-        if (currentStrokes.isNotEmpty()) {
+        val strokes = visibleStrokes(pageIndex)
+        if (strokes.isNotEmpty()) {
             val segment = MutableSegment(MutableVec(x0, y0), MutableVec(x1, y1))
             val sweep = MutableParallelogram().populateFromSegmentAndPadding(segment, ERASER_RADIUS_PAGE)
-            val remainingStrokes = currentStrokes.filterNot { stroke ->
-                stroke.shape.intersects(sweep, AffineTransform.IDENTITY)
-            }
-            if (remainingStrokes.size != currentStrokes.size) {
-                strokesByPage = strokesByPage + (pageIndex to remainingStrokes)
-                dirtyErasedPages.add(pageIndex)
-            }
+            val touched = strokes.filter { it.ink?.shape?.intersects(sweep, AffineTransform.IDENTITY) == true }
+            if (touched.isNotEmpty()) erasedStrokes.getOrPut(pageIndex) { mutableListOf() } += touched
         }
+        val touchedSymbols = visibleSymbols(pageIndex).filter {
+            symbolRenderer.intersectsEraserSegment(it, x0, y0, x1, y1, ERASER_RADIUS_PAGE)
+        }
+        if (touchedSymbols.isNotEmpty()) erasedSymbols.getOrPut(pageIndex) { mutableListOf() } += touchedSymbols
+    }
 
-        val currentSymbols = symbolsByPage[pageIndex].orEmpty()
-        if (currentSymbols.isNotEmpty()) {
-            val remainingSymbols = currentSymbols.filterNot { sym ->
-                symbolRenderer.intersectsEraserSegment(sym, x0, y0, x1, y1, ERASER_RADIUS_PAGE)
-            }
-            if (remainingSymbols.size != currentSymbols.size) {
-                symbolsByPage = symbolsByPage + (pageIndex to remainingSymbols)
-                dirtyErasedPages.add(pageIndex)
-            }
+    private fun finishErasing() {
+        isErasing = false
+        eraserCursorViewX = -1f
+        eraserCursorViewY = -1f
+        val erased = (erasedStrokes.keys + erasedSymbols.keys).associateWith { page ->
+            erasedStrokes[page].orEmpty().toList() to erasedSymbols[page].orEmpty().toList()
         }
+        for (page in erased.keys) {
+            strokesByPage = strokesByPage + (page to visibleStrokes(page))
+            symbolsByPage = symbolsByPage + (page to visibleSymbols(page))
+        }
+        erasedStrokes.clear()
+        erasedSymbols.clear()
+        dryLayerView.invalidate()
+        for ((page, items) in erased) onErased?.invoke(activeDocumentKey, page, items.first, items.second)
+    }
+
+    private fun cancelNavigation(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+        handleNavigationEvent(cancel)
+        cancel.recycle()
+        isScaling = false
+        fingerDragActive = false
     }
 
     private fun handleNavigationEvent(event: MotionEvent): Boolean {
@@ -1073,21 +1180,6 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
         return true
     }
 
-    private fun cancelActiveInk() {
-        activeStrokeId?.let {
-            try {
-                inProgressStrokesView.cancelStroke(it, null)
-            } catch (_: RuntimeException) {
-            }
-        }
-        activeStrokeId = null
-        activeStrokePointerId = MotionEvent.INVALID_POINTER_ID
-        isErasing = false
-        dirtyErasedPages.clear()
-        eraserCursorViewX = -1f
-        eraserCursorViewY = -1f
-    }
-
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (readingMode == ReadingMode.CONTINUOUS && w > 0 && h > 0 && pageDimensions.isNotEmpty()) {
@@ -1110,13 +1202,17 @@ class ScoreAnnotationView(context: Context) : FrameLayout(context) {
     }
 
     override fun onDetachedFromWindow() {
-        cancelActiveInk()
-        inProgressStrokesView.removeFinishedStrokesListener(finishedListener)
+        finishGesture(keepInk = true)
+        removeCallbacks(handoffWatchdog)
+        awaitingHandoff.clear()
         super.onDetachedFromWindow()
     }
 
     companion object {
         private val IDENTITY_MATRIX = Matrix()
         private const val ERASER_RADIUS_PAGE = 18f
+
+        /** A healthy handoff takes a frame or two. */
+        private const val HANDOFF_TIMEOUT_MS = 400L
     }
 }

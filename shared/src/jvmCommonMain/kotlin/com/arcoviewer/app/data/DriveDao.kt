@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -40,42 +41,88 @@ interface DriveDao {
     @Query("SELECT * FROM drive_items WHERE rootFolderId = :rootFolderId")
     suspend fun getItemsByRoot(rootFolderId: String): List<DriveItemEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertItems(items: List<DriveItemEntity>)
-
-    @Query("UPDATE drive_items SET localPath = :localPath, localMd5 = :localMd5, lastSyncedAtMs = :syncedAtMs WHERE fileId = :fileId")
-    suspend fun updateLocalCache(fileId: String, localPath: String?, localMd5: String?, syncedAtMs: Long)
-
-    @Query("UPDATE drive_items SET hasPendingSync = :pending, lastSyncError = :error WHERE fileId = :fileId")
-    suspend fun markPendingSync(fileId: String, pending: Boolean, error: String? = null)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertNewItems(items: List<DriveItemEntity>)
 
     @Query(
-        "UPDATE drive_items SET md5Checksum = :md5Checksum, localMd5 = :md5Checksum, " +
-            "headRevisionId = :headRevisionId, modifiedTime = :modifiedTime, sizeBytes = :sizeBytes, " +
-            "lastSyncedAtMs = :syncedAtMs, hasPendingSync = :hasPendingSync, lastSyncError = NULL " +
+        "UPDATE drive_items SET parentId = :parentId, rootFolderId = :rootFolderId, name = :name, " +
+            "mimeType = :mimeType, canEdit = :canEdit, md5Checksum = :md5Checksum, " +
+            "headRevisionId = :headRevisionId, modifiedTime = :modifiedTime, sizeBytes = :sizeBytes " +
             "WHERE fileId = :fileId",
     )
-    suspend fun updateAfterUpload(
+    suspend fun updateRemoteMetadata(
         fileId: String,
+        parentId: String,
+        rootFolderId: String,
+        name: String,
+        mimeType: String,
+        canEdit: Boolean,
         md5Checksum: String?,
         headRevisionId: String?,
         modifiedTime: String?,
         sizeBytes: Long,
-        syncedAtMs: Long,
-        hasPendingSync: Boolean,
     )
+
+    /** Stores what Drive reported without touching what only this device knows (cache and unsent edits). */
+    @Transaction
+    suspend fun mergeRemoteItems(items: List<DriveItemEntity>) {
+        insertNewItems(items)
+        for (item in items) {
+            updateRemoteMetadata(
+                fileId = item.fileId,
+                parentId = item.parentId,
+                rootFolderId = item.rootFolderId,
+                name = item.name,
+                mimeType = item.mimeType,
+                canEdit = item.canEdit,
+                md5Checksum = item.md5Checksum,
+                headRevisionId = item.headRevisionId,
+                modifiedTime = item.modifiedTime,
+                sizeBytes = item.sizeBytes,
+            )
+        }
+    }
+
+    @Query(
+        "UPDATE drive_items SET localPath = :localPath, localMd5 = :md5, md5Checksum = :md5, " +
+            "lastSyncedAtMs = :syncedAtMs WHERE fileId = :fileId",
+    )
+    suspend fun updateLocalCache(fileId: String, localPath: String, md5: String, syncedAtMs: Long)
+
+    @Query(
+        "UPDATE drive_items SET hasPendingSync = 1, localEditSeq = localEditSeq + 1, lastSyncError = NULL " +
+            "WHERE fileId = :fileId",
+    )
+    suspend fun markLocalEdit(fileId: String)
+
+    @Query("UPDATE drive_items SET lastSyncError = :error WHERE fileId = :fileId")
+    suspend fun setSyncError(fileId: String, error: String?)
+
+    /** Only clears the pending flag if nothing was drawn since the upload read [uploadedEditSeq]. */
+    @Query(
+        "UPDATE drive_items SET hasPendingSync = CASE WHEN localEditSeq = :uploadedEditSeq THEN 0 ELSE 1 END, " +
+            "lastSyncError = NULL, lastSyncedAtMs = :syncedAtMs WHERE fileId = :fileId",
+    )
+    suspend fun markUploaded(fileId: String, uploadedEditSeq: Long, syncedAtMs: Long)
+
+    @Query("SELECT * FROM drive_items WHERE hasPendingSync = 1")
+    fun observePendingSyncItems(): Flow<List<DriveItemEntity>>
 
     @Query("SELECT * FROM drive_items WHERE hasPendingSync = 1")
     suspend fun getPendingSyncItems(): List<DriveItemEntity>
 
-    @Query("DELETE FROM drive_items WHERE parentId = :parentId AND fileId NOT IN (:keepIds)")
-    suspend fun deleteRemovedItemsInFolder(parentId: String, keepIds: List<String>)
+    /** Takes a score out of its folder but keeps the row: it may be open right now or have unsent strokes. */
+    @Query("UPDATE drive_items SET parentId = '', rootFolderId = '' WHERE fileId = :fileId")
+    suspend fun detachItem(fileId: String)
 
-    @Query("DELETE FROM drive_items WHERE parentId = :parentId")
-    suspend fun deleteAllItemsInFolder(parentId: String)
+    @Query(
+        "UPDATE drive_items SET parentId = '', rootFolderId = '', localPath = NULL, localMd5 = NULL " +
+            "WHERE rootFolderId = :rootFolderId",
+    )
+    suspend fun detachItemsByRoot(rootFolderId: String)
 
-    @Query("DELETE FROM drive_items WHERE rootFolderId = :rootFolderId")
-    suspend fun deleteItemsByRoot(rootFolderId: String)
+    @Query("DELETE FROM drive_items WHERE fileId = :fileId")
+    suspend fun deleteItem(fileId: String)
 
     @Query("SELECT * FROM local_folders ORDER BY addedAtMs DESC")
     fun observeLocalFolders(): Flow<List<LocalFolderEntity>>

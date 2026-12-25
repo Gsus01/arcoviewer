@@ -38,6 +38,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import com.arcoviewer.app.DesktopPageAnnotations
 import com.arcoviewer.app.ink.ArcoStroke
 import com.arcoviewer.app.ink.ArcoStrokePoint
 import com.arcoviewer.app.ink.InkTool
@@ -152,7 +153,7 @@ fun DesktopScoreCanvas(
     cropCommandValue: Boolean,
     symbolRenderer: DesktopMusicSymbolRenderer,
     viewportController: DesktopCanvasViewportController,
-    onAnnotationsCommitted: (pageIndex: Int, strokes: List<ArcoStroke>, symbols: List<MusicSymbolAnnotation>, newlyAdded: List<ArcoStroke>) -> Unit,
+    onEditPage: (pageIndex: Int, removed: DesktopPageAnnotations, added: DesktopPageAnnotations) -> Unit,
     onPreviousPage: () -> Unit,
     onNextPage: () -> Unit,
     onVisiblePageChanged: (Int) -> Unit,
@@ -227,7 +228,7 @@ fun DesktopScoreCanvas(
     val latestStrokes by rememberUpdatedState(strokesByPage)
     val latestSymbols by rememberUpdatedState(symbolsByPage)
     val latestTool by rememberUpdatedState(toolState)
-    val latestOnCommitted by rememberUpdatedState(onAnnotationsCommitted)
+    val latestOnEditPage by rememberUpdatedState(onEditPage)
     val latestOnPrev by rememberUpdatedState(onPreviousPage)
     val latestOnNext by rememberUpdatedState(onNextPage)
     val latestOnVisible by rememberUpdatedState(onVisiblePageChanged)
@@ -684,7 +685,7 @@ fun DesktopScoreCanvas(
                 var lastEraseY = 0f
                 val workingStrokes = mutableMapOf<Int, MutableList<ArcoStroke>>()
                 val workingSymbols = mutableMapOf<Int, MutableList<MusicSymbolAnnotation>>()
-                val dirtyErasedPages = mutableSetOf<Int>()
+                val erased = mutableMapOf<Int, DesktopPageAnnotations>()
 
                 fun finishActiveGesture(releasePos: Offset?, allowClickAction: Boolean) {
                     when {
@@ -704,22 +705,18 @@ fun DesktopScoreCanvas(
                                     epsilon = InkToolState.BRUSH_EPSILON,
                                     points = pts,
                                 )
-                                val existingStrokes = latestStrokes[pageIdx].orEmpty()
-                                val existingSymbols = latestSymbols[pageIdx].orEmpty()
-                                latestOnCommitted(pageIdx, existingStrokes + newStroke, existingSymbols, listOf(newStroke))
+                                latestOnEditPage(pageIdx, DesktopPageAnnotations(), DesktopPageAnnotations(strokes = listOf(newStroke)))
                             }
                         }
                         isErasing -> {
                             isErasing = false
                             eraserCursor = null
-                            for (pageIdx in dirtyErasedPages) {
-                                val finalStrokes = workingStrokes[pageIdx]?.toList() ?: latestStrokes[pageIdx].orEmpty()
-                                val finalSymbols = workingSymbols[pageIdx]?.toList() ?: latestSymbols[pageIdx].orEmpty()
-                                latestOnCommitted(pageIdx, finalStrokes, finalSymbols, emptyList())
+                            for ((pageIdx, removed) in erased) {
+                                latestOnEditPage(pageIdx, removed, DesktopPageAnnotations())
                             }
                             workingStrokes.clear()
                             workingSymbols.clear()
-                            dirtyErasedPages.clear()
+                            erased.clear()
                             erasingPreviewStrokes = emptyMap()
                             erasingPreviewSymbols = emptyMap()
                         }
@@ -805,11 +802,11 @@ fun DesktopScoreCanvas(
                                         lastEraseY = py
                                         workingStrokes.clear()
                                         workingSymbols.clear()
-                                        dirtyErasedPages.clear()
+                                        erased.clear()
                                         if (applyEraseSegment(
                                                 pageIdx, px, py, px, py,
                                                 eraserRadius = (24f / tf.scale).coerceIn(12f, 44f),
-                                                latestStrokes, latestSymbols, workingStrokes, workingSymbols, dirtyErasedPages, symbolRenderer,
+                                                latestStrokes, latestSymbols, workingStrokes, workingSymbols, erased, symbolRenderer,
                                             )
                                         ) {
                                             erasingPreviewStrokes = erasingPreviewStrokes + (pageIdx to workingStrokes[pageIdx].orEmpty().toList())
@@ -889,7 +886,7 @@ fun DesktopScoreCanvas(
                                         if (applyEraseSegment(
                                                 pageIdx, x0, y0, px, py,
                                                 eraserRadius = (24f / tf.scale).coerceIn(12f, 44f),
-                                                latestStrokes, latestSymbols, workingStrokes, workingSymbols, dirtyErasedPages, symbolRenderer,
+                                                latestStrokes, latestSymbols, workingStrokes, workingSymbols, erased, symbolRenderer,
                                             )
                                         ) {
                                             erasingPreviewStrokes = erasingPreviewStrokes + (pageIdx to workingStrokes[pageIdx].orEmpty().toList())
@@ -1083,16 +1080,19 @@ private fun applyEraseSegment(
     latestSymbols: Map<Int, List<MusicSymbolAnnotation>>,
     workingStrokes: MutableMap<Int, MutableList<ArcoStroke>>,
     workingSymbols: MutableMap<Int, MutableList<MusicSymbolAnnotation>>,
-    dirtyPages: MutableSet<Int>,
+    erased: MutableMap<Int, DesktopPageAnnotations>,
     symbolRenderer: DesktopMusicSymbolRenderer,
 ): Boolean {
     val strokes = workingStrokes.getOrPut(pageIdx) { latestStrokes[pageIdx].orEmpty().toMutableList() }
     val symbols = workingSymbols.getOrPut(pageIdx) { latestSymbols[pageIdx].orEmpty().toMutableList() }
 
-    val removedStroke = strokes.removeAll { it.intersectsEraserSegment(x0, y0, x1, y1, eraserRadius) }
-    val removedSym = symbols.removeAll { symbolRenderer.intersectsEraserSegment(it, x0, y0, x1, y1, eraserRadius) }
-    if (removedStroke || removedSym) {
-        dirtyPages.add(pageIdx)
+    val goneStrokes = strokes.filter { it.intersectsEraserSegment(x0, y0, x1, y1, eraserRadius) }
+    val goneSymbols = symbols.filter { symbolRenderer.intersectsEraserSegment(it, x0, y0, x1, y1, eraserRadius) }
+    if (goneStrokes.isNotEmpty() || goneSymbols.isNotEmpty()) {
+        strokes.removeAll(goneStrokes)
+        symbols.removeAll(goneSymbols)
+        val before = erased[pageIdx] ?: DesktopPageAnnotations()
+        erased[pageIdx] = DesktopPageAnnotations(before.strokes + goneStrokes, before.symbols + goneSymbols)
         return true
     }
     return false

@@ -12,12 +12,15 @@ import org.apache.pdfbox.pdmodel.PDPage
 import org.apache.pdfbox.pdmodel.PDPageContentStream
 import org.apache.pdfbox.pdmodel.common.PDRectangle
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationText
+import org.apache.pdfbox.rendering.PDFRenderer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.awt.Color
 import java.io.File
 import java.nio.file.Files
 
@@ -105,37 +108,52 @@ class DesktopPdfEngineTest {
                 destPdf = exportedPdf,
                 strokesByPage = mapOf(0 to strokes, 1 to rotatedPageStrokes),
                 symbolsByPage = mapOf(0 to symbols),
+                state = byteArrayOf(1, 2, 3),
             )
 
-            // Verify exported PDF has 1 third-party + 3 Ink + 3 Stamp annotations on page 0, 1 Ink on rotated page 1.
-            Loader.loadPDF(exportedPdf).use { doc ->
-                val annots = doc.getPage(0).annotations
-                assertEquals(7, annots.size)
-                assertTrue(annots.any { it.annotationName == "other_musician_note" })
-                val arcoAnnots = annots.filter { it.annotationName.orEmpty().startsWith("arcoviewer_") }
-                assertEquals(6, arcoAnnots.size)
-                assertTrue(arcoAnnots.all { it.appearance?.normalAppearance != null })
-                assertEquals(1, doc.getPage(1).annotations.size)
+            // Drawn on the page itself, where it belongs, on the rotated page too; and nothing of it as annotations.
+            val exported = backend.readArcoAnnotations(exportedPdf)
+            assertArrayEquals(byteArrayOf(1, 2, 3), exported.state)
+            assertTrue(exported.inks.isEmpty() && exported.stamps.isEmpty())
+            fun pixel(pdf: File, page: Int, x: Float, y: Float): Color = Loader.loadPDF(pdf).use { doc ->
+                val image = PDFRenderer(doc).renderImage(page, 2f)
+                val scale = image.width / CoordinateMapper.CANONICAL_PAGE_WIDTH
+                Color(image.getRGB((x * scale).toInt(), (y * scale).toInt()))
             }
+            assertTrue("Pen", pixel(exportedPdf, 0, 260f, 230f).let { it.red > 150 && it.green < 120 })
+            assertTrue("Highlighter", pixel(exportedPdf, 0, 450f, 500f).let { it.blue < it.red - 40 })
+            assertTrue("Dot", pixel(exportedPdf, 0, 350f, 350f).red < 120)
+            assertTrue("Rotated page", pixel(exportedPdf, 1, 350f, 150f).let { it.blue > it.red + 60 })
+            assertTrue("Slur", pixel(exportedPdf, 0, 400f, 435f).let { it.red > 150 && it.green < 150 })
 
-            // Re-open & render exportedPdf to confirm generated /AP /N appearance streams render cleanly in PDFBox 3.
-            DesktopPdfDocumentController.openFile(exportedPdf).use { expCtrl ->
-                assertNotNull(expCtrl.renderPage(0, 900))
-                val rotPage = expCtrl.renderPage(1, 900)
-                assertNotNull(rotPage)
-                assertTrue("Expected landscape rendered pixels for 90°-rotated page", rotPage!!.widthPx > rotPage.heightPx)
+            // Versions up to 0.5.2 wrote annotations; they are still read back at the same places.
+            val legacyPdf = File(dir, "legacy.pdf").apply { writeBytes(withLegacyAnnotations(basePdf.readBytes(), strokes, symbols)) }
+            val legacy = backend.readArcoAnnotations(legacyPdf)
+            assertEquals(strokes.map { it.familyCode }, legacy.inks.map { it.stroke.familyCode })
+            for ((expected, actual) in strokes.zip(legacy.inks.map { it.stroke })) {
+                assertEquals(expected.size, actual.size, 0.05f)
+                assertEquals(expected.points.last().x, actual.points.last().x, 0.1f)
+                assertEquals(expected.points.last().y, actual.points.last().y, 0.1f)
             }
+            assertTrue(legacy.stamps.first().let { 300f in it.left..it.right && 300f in it.top..it.bottom })
 
-            // Strip only ArcoViewer annotations in-place and confirm third-party annotation survives.
-            val stripped = backend.stripArcoViewerAnnotations(exportedPdf, exportedPdf)
-            assertTrue(stripped)
+            // Strip only ArcoViewer ink in-place: the page looks as before and the third-party annotation survives.
+            backend.stripArcoViewerAnnotations(exportedPdf, exportedPdf)
             Loader.loadPDF(exportedPdf).use { doc ->
                 val remaining = doc.getPage(0).annotations
                 assertEquals(1, remaining.size)
                 assertEquals("other_musician_note", remaining[0].annotationName)
             }
-            // Stripping again returns false.
-            assertFalse(backend.stripArcoViewerAnnotations(exportedPdf, exportedPdf))
+            for (page in 0..1) {
+                fun render(pdf: File) = Loader.loadPDF(pdf).use { PDFRenderer(it).renderImage(page, 1f) }
+                    .let { it.getRGB(0, 0, it.width, it.height, null, 0, it.width) }
+                assertArrayEquals(render(basePdf), render(exportedPdf))
+            }
+            // With nothing of ours inside, the file is left byte for byte as it was.
+            val clean = exportedPdf.readBytes()
+            backend.stripArcoViewerAnnotations(exportedPdf, exportedPdf)
+            assertArrayEquals(clean, exportedPdf.readBytes())
+            assertNull(backend.readArcoAnnotations(exportedPdf).state)
 
             // Open via DesktopPdfDocumentController, verify dimensions (including 90° rotation) and rendering.
             val controller = DesktopPdfDocumentController.openFile(basePdf)

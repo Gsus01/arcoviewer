@@ -1,5 +1,6 @@
 package com.arcoviewer.app.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -68,6 +69,8 @@ data class DriveItemEntity(
     val lastSyncedAtMs: Long = 0L,
     val hasPendingSync: Boolean = false,
     val lastSyncError: String? = null,
+    /** Goes up with every edit, so an upload can tell whether anything was drawn after it read the pages. */
+    @ColumnInfo(defaultValue = "0") val localEditSeq: Long = 0L,
 ) {
     val isFolder: Boolean get() = mimeType == DriveSyncPlanner.MIME_FOLDER
     val isPdf: Boolean get() = mimeType == DriveSyncPlanner.MIME_PDF

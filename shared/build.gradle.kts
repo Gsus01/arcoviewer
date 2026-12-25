@@ -70,7 +70,7 @@ kotlin {
         }
         minSdk = 29
 
-        withHostTest {}
+        withHostTest { isReturnDefaultValues = true }
     }
 
     jvm("desktop") {

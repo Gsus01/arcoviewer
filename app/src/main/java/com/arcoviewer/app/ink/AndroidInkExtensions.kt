@@ -25,6 +25,12 @@ fun InkToolState.toBrush(): Brush = when (tool) {
     )
 }
 
+/** A stroke as it is saved ([data]) together with its drawable form, which is expensive to build. */
+class InkStroke(val data: ArcoStroke) {
+    /** Null if Jetpack Ink rejects the points; the stroke is still kept and synchronised. */
+    val ink: Stroke? by lazy { runCatching { data.toJetpackStroke() }.getOrNull() }
+}
+
 fun Stroke.toArcoStroke(): ArcoStroke {
     val isHighlighter = brush.family == StockBrushes.highlighter()
     val count = inputs.size
@@ -65,7 +71,7 @@ fun ArcoStroke.toJetpackStroke(): Stroke {
     for (pt in points) {
         if (!pt.x.isFinite() || !pt.y.isFinite()) continue
         val safeTime = pt.elapsedTimeMillis.coerceIn(0L, Long.MAX_VALUE - 10_000L)
-        val time = if (safeTime > prevTime) safeTime else prevTime + 4L
+        val time = if (safeTime > prevTime) safeTime else prevTime + 1L
         prevTime = time
         val safePressure = if (pt.pressure.isFinite()) pt.pressure.coerceIn(0f, 1f) else 0.5f
         batch.add(

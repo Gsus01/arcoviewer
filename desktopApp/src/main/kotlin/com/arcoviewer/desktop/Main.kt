@@ -237,6 +237,7 @@ fun main(args: Array<String>) {
                             onCommitCurrentFolderOrder = { controller.commitCurrentFolderOrder(it) },
                             onSelectProgramScoreFromLibrary = { controller.selectProgramScoreFromLibrary(it) },
                             onDismissMessage = { controller.dismissLibraryMessage() },
+                            onUploadPending = { controller.uploadPending() },
                         )
                         if (controller.viewerState.settingsOpen) {
                             SettingsDialog(
@@ -275,9 +276,7 @@ fun main(args: Array<String>) {
                                     cropCommandValue = vState.cropCommandValue,
                                     symbolRenderer = controller.symbolRenderer,
                                     viewportController = controller.viewportController,
-                                    onAnnotationsCommitted = { p, strokes, syms, added ->
-                                        controller.commitAnnotations(p, strokes, syms, added)
-                                    },
+                                    onEditPage = { page, removed, added -> controller.editPage(page, removed, added) },
                                     onPreviousPage = { controller.stepSinglePage(-1) },
                                     onNextPage = { controller.stepSinglePage(+1) },
                                     onVisiblePageChanged = { controller.onVisiblePageChanged(it) },

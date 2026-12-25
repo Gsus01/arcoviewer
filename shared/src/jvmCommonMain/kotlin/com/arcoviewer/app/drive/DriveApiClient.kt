@@ -163,7 +163,7 @@ class DriveApiClient internal constructor(
         try {
             httpClient.newCall(req).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw DriveApiException(response.code, parseErrorMessage(response.code, response.body.string()))
+                    throw apiException(response.code, response.body.string())
                 }
                 response.body.byteStream().use { input ->
                     FileOutputStream(tmp).use { output ->
@@ -210,6 +210,8 @@ class DriveApiClient internal constructor(
             .addQueryParameter("spaces", "appDataFolder")
             .addQueryParameter("q", "name = '$escaped' and trashed = false")
             .addQueryParameter("fields", "files(id)")
+            // Two devices may have created one each; all of them must agree on which one they use.
+            .addQueryParameter("orderBy", "createdTime")
             .addQueryParameter("pageSize", "1")
             .build()
 
@@ -274,7 +276,7 @@ class DriveApiClient internal constructor(
             .build()
         httpClient.newCall(req).execute().use { response ->
             if (!response.isSuccessful) {
-                throw DriveApiException(response.code, parseErrorMessage(response.code, response.body.string()))
+                throw apiException(response.code, response.body.string())
             }
             response.body.bytes()
         }
@@ -299,10 +301,17 @@ class DriveApiClient internal constructor(
         httpClient.newCall(request).execute().use { response ->
             val bodyText = response.body.string()
             if (!response.isSuccessful) {
-                throw DriveApiException(response.code, parseErrorMessage(response.code, bodyText))
+                throw apiException(response.code, bodyText)
             }
             return parser(bodyText)
         }
+    }
+
+    /** Drive reports its rate limits as 403, which would look like a permission problem that never goes away. */
+    private fun apiException(httpCode: Int, body: String): DriveApiException {
+        val isRateLimit = httpCode == 403 && body.contains("rateLimitExceeded", ignoreCase = true)
+        val code = if (isRateLimit) 429 else httpCode
+        return DriveApiException(code, parseErrorMessage(code, body))
     }
 
     private fun parseErrorMessage(code: Int, body: String?): String {
@@ -318,6 +327,7 @@ class DriveApiClient internal constructor(
                     "Google Drive API no está habilitada en tu proyecto de Google Cloud."
                 else -> "Error 403 de Google Drive: ${extractGoogleReason(body) ?: "sin permisos para esta carpeta/archivo."}"
             }
+            429 -> "Google Drive está limitando las peticiones · se reintentará"
             404 -> "No se encontró la carpeta o archivo (verifica que la cuenta conectada tenga acceso)."
             else -> "Error de Google Drive (HTTP $code)${if (!body.isNullOrBlank()) ": ${body.take(160)}" else ""}"
         }
